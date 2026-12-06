@@ -25,8 +25,8 @@ test('database reader uses customer-bound SELECT without provisioning a missing 
  try{
   assert.deepEqual(await readCustomerComparisonReport(pool,id),[]);
   assert.equal(calls.length,1);
-  await db.exec('CREATE TABLE ai_provider_comparisons(client_id UUID,query TEXT,results JSONB,created_at TIMESTAMPTZ)');
-  for(const client of [id,other])await db.query('INSERT INTO ai_provider_comparisons VALUES($1,$2,$3::jsonb,NOW())',[client,'fixture',JSON.stringify([result])]);
+  await db.exec('CREATE TABLE ai_provider_comparisons(id BIGSERIAL PRIMARY KEY,client_id UUID,query TEXT,results JSONB,created_at TIMESTAMPTZ)');
+  for(const client of [id,other])await db.query('INSERT INTO ai_provider_comparisons (client_id,query,results,created_at) VALUES($1,$2,$3::jsonb,NOW())',[client,'fixture',JSON.stringify([result])]);
   const rows=await readCustomerComparisonReport(pool,id);assert.equal(rows.length,1);assert.equal(rows[0].clientId,id);
   assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
  }finally{await db.close()}
