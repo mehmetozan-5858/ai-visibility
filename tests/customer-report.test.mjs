@@ -46,3 +46,16 @@ test('invalid completed scores do not become downloadable measurements',async()=
  assert.deepEqual(builds,[]);
  assert.deepEqual(reads,['own']);
 });
+
+test('PDF preview and download retain the same customer and report', async () => {
+ const {get,builds}=endpoint();
+ const url='https://example.com/api/client-portal/report';
+ const preview=await get(new Request(url));
+ const download=await get(new Request(url+'?download=1&clientId=other'));
+ assert.equal(preview.status,200);
+ assert.equal(download.status,200);
+ assert.match(preview.headers.get('content-disposition'),/^inline;/);
+ assert.match(download.headers.get('content-disposition'),/^attachment;/);
+ assert.deepEqual(builds[0],builds[1]);
+ assert.equal(builds[1].clientId,'own');
+});
