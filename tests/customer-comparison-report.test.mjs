@@ -25,9 +25,12 @@ test('database reader uses customer-bound SELECT without provisioning a missing 
  try{
   assert.deepEqual(await readCustomerComparisonReport(pool,id),[]);
   assert.equal(calls.length,1);
-  await db.exec('CREATE TABLE ai_provider_comparisons(id BIGSERIAL PRIMARY KEY,client_id UUID,query TEXT,results JSONB,created_at TIMESTAMPTZ)');
-  for(const client of [id,other])await db.query('INSERT INTO ai_provider_comparisons (client_id,query,results,created_at) VALUES($1,$2,$3::jsonb,NOW())',[client,'fixture',JSON.stringify([result])]);
-  const rows=await readCustomerComparisonReport(pool,id);assert.equal(rows.length,1);assert.equal(rows[0].clientId,id);
+  await db.exec('CREATE TABLE ai_provider_comparisons(id UUID PRIMARY KEY,client_id UUID,query TEXT,results JSONB,created_at TIMESTAMPTZ)');
+  for(const [rowId,client,query] of [[other,id,'second'],[id,id,'first'],['33333333-3333-4333-8333-333333333333',other,'foreign']]){
+   await db.query('INSERT INTO ai_provider_comparisons VALUES($1,$2,$3,$4::jsonb,$5)',[rowId,client,query,JSON.stringify([result]),row.createdAt]);
+  }
+  const rows=await readCustomerComparisonReport(pool,id);
+  assert.deepEqual(rows.map(entry=>[entry.clientId,entry.query]),[[id,'second'],[id,'first']]);
   assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
  }finally{await db.close()}
 });
