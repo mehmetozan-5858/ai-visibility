@@ -20,6 +20,9 @@ test('forecast model preserves first observations, reversals and evidence change
       entity_id,
       payload: ['forecast', {}, evidence, [], {priority}, '', {}],
     });
+    await assert.rejects(countForecastTransitions(db, [candidate('a', 2), candidate('a', 1)]),
+      /one forecast candidate per prospect/);
+    await assert.rejects(countForecastTransitions(db, [{entity_id: 'a'}]), /seven audit payload fields/);
     assert.deepEqual(await countForecastTransitions(db, []), {retained: 0, repeated: 0});
     assert.deepEqual(await countForecastTransitions(db, [candidate('a', 2), candidate('b', 2)]),
       {retained: 1, repeated: 1});

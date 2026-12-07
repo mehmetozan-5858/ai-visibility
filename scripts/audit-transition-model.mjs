@@ -1,6 +1,17 @@
 // Isolated forecast write model. Pass one candidate per prospect from a
 // serialized forecast run. Returns only an aggregate and never writes rows.
 export async function countForecastTransitions(db, candidates) {
+  const entities = new Set();
+  for (const candidate of candidates) {
+    if (typeof candidate?.entity_id !== 'string' || !candidate.entity_id.trim() ||
+        !Array.isArray(candidate.payload) || candidate.payload.length !== 7) {
+      throw new TypeError('Expected a prospect ID and seven audit payload fields');
+    }
+    if (entities.has(candidate.entity_id)) {
+      throw new TypeError('Expected one forecast candidate per prospect');
+    }
+    entities.add(candidate.entity_id);
+  }
   const {rows} = await db.query(`
     WITH incoming AS (
       SELECT * FROM jsonb_to_recordset($1::jsonb) AS candidate(entity_id text, payload jsonb)
