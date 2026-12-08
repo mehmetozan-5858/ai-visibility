@@ -2,7 +2,7 @@ import PublicPage from "../../components/PublicPage";
 export const metadata={alternates:{canonical:"/iletisim"},title:"AI Visibility İletişim ve Destek",description:"AI Visibility hizmet, teklif, ödeme, iptal, kişisel veri ve destek talepleri için resmi iletişim, destek kapsamı ve hizmet sağlayıcı bilgileri."};
 export default function Page(){
   const controller=(process.env.DATA_CONTROLLER_NAME||"").trim();
-  const email=process.env.ADMIN_RECOVERY_EMAIL||"";
+  const email="info@aivisibilityworks.com";
   const phone=process.env.ADMIN_RECOVERY_PHONE||"";
   return <PublicPage title="AI Visibility İletişim ve Destek" subtitle="Hizmet, ödeme, raporlama, kişisel veri ve teknik destek konularında resmi iletişim kanallarımıza buradan ulaşabilirsiniz.">
     <p><b>Hizmet markası:</b> AI Visibility</p>
@@ -10,7 +10,7 @@ export default function Page(){
     {controller
       ? <p><b>Yasal hizmet sağlayıcı / veri sorumlusu:</b> {controller}</p>
       : <p><b>Yasal hizmet sağlayıcı / veri sorumlusu:</b> Güncel yasal kimlik bilgisi bu sayfada yayımlanır.</p>}
-    {email?<p><b>E-posta:</b> {email}</p>:<p>İletişim e-postası yapılandırılıyor.</p>}
+    <p><b>E-posta:</b> <a href={"mailto:"+email}>{email}</a></p>
     {phone?<p><b>Telefon:</b> {phone}</p>:null}
 
     <h2>Hangi konularda bize ulaşabilirsiniz?</h2>
