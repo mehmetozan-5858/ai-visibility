@@ -33,7 +33,10 @@ test('audit repeat summary preserves changed evidence and returns only aggregate
     `);
     assert.equal((await summarizeAuditRepeats(db, '2026-12-05')).capped, false);
     await db.exec('INSERT INTO decision_audit SELECT 50001, created_at, decision_type, entity_type, entity_id, agent, input_snapshot, evidence, policies, decision, rationale, outcome FROM decision_audit WHERE id = 50000');
-    assert.equal((await summarizeAuditRepeats(db, '2026-12-05')).capped, true);
+    assert.deepEqual(await summarizeAuditRepeats(db, '2026-12-05'), {
+      rows: [{decisionType: 'opportunity-forecast', records: 50000, repeats: 49996}],
+      capped: true,
+    });
   } finally {
     await db.close();
   }
