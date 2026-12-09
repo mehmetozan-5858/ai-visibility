@@ -8,7 +8,7 @@ const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-2
 const result={provider:'gemini',status:'source-supported-answer',verified:true,answer:'AI yanıtı',evidence:{sourceUrl:'https://example.org/source',observation:'Kaynak bölümü'}};
 const row={clientId:id,query:'Test sorgusu',results:[result],createdAt:'2026-10-31T12:00:00Z'};
 test('report only accepts the authenticated customer and supported response types',()=>{
- const normalized=comparisonReportRows([row,{...row,clientId:other},{...row,results:[{provider:'gemini',status:'failed',answer:'error'}]}],id);
+ const normalized=comparisonReportRows([null,row,{...row,clientId:other},{...row,results:[{provider:'gemini',status:'failed',answer:'error'}]}],id);
  assert.equal(normalized.length,1);assert.equal(normalized[0].results[0].supported,true);
  assert.equal(normalized[0].results[0].sourceUrl,'https://example.org/source');
  assert.deepEqual(comparisonReportRows([row],''),[]);
@@ -29,8 +29,12 @@ test('database reader uses customer-bound SELECT without provisioning a missing 
   for(const [rowId,client,query] of [[other,id,'second'],[id,id,'first'],['33333333-3333-4333-8333-333333333333',other,'foreign']]){
    await db.query('INSERT INTO ai_provider_comparisons VALUES($1,$2,$3,$4::jsonb,$5)',[rowId,client,query,JSON.stringify([result]),row.createdAt]);
   }
+  await db.query(
+   'INSERT INTO ai_provider_comparisons VALUES($1,$2,$3,$4::jsonb,NULL)',
+   ['44444444-4444-4444-8444-444444444444',id,'undated',JSON.stringify([result])]
+  );
   const rows=await readCustomerComparisonReport(pool,id);
-  assert.deepEqual(rows.map(entry=>[entry.clientId,entry.query]),[[id,'second'],[id,'first']]);
+  assert.deepEqual(rows.map(entry=>[entry.clientId,entry.query]),[[id,'second'],[id,'first'],[id,'undated']]);
   assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
  }finally{await db.close()}
 });
