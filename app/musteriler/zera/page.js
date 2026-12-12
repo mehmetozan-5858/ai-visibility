@@ -40,11 +40,13 @@ export default function ZeraCustomerDetail(){
   const [a,b]=await Promise.all([fetch("/api/clients/zera-scan-readiness",{credentials:"same-origin",cache:"no-store"}),fetch("/api/clients/zera-ai-runner",{credentials:"same-origin",cache:"no-store"})]);
   if(!a.ok||!b.ok)throw Error("Hazırlık durumu okunamadı");
   const readiness=await a.json(),history=await b.json();
-  if(alive)setRun({ready:readiness.ready===true,loading:false,busy:false,used:(history.attempts||[]).length>0,message:(history.attempts||[]).length>0?"AI görev durumu: "+history.tasks.map(t=>t.id+" "+t.status).join(", "):readiness.ready?"İki Gemini sorgusu tek onayla sırayla çalıştırılabilir.":"Tarama güvenlik kilidi kapalı; API çağrısı yapılmadı."});
+  const prior=history.attempts||[];
+  const retry=prior.length===1&&prior[0].taskId==="brand-ai-de"&&prior[0].status==="provider-failed"&&!prior[0].comparisonId;
+  if(alive)setRun({retry,ready:readiness.ready===true,loading:false,busy:false,used:(history.attempts||[]).length>0,message:(history.attempts||[]).length>0?"AI görev durumu: "+history.tasks.map(t=>t.id+" "+t.status).join(", "):readiness.ready?"İki Gemini sorgusu tek onayla sırayla çalıştırılabilir.":"Tarama güvenlik kilidi kapalı; API çağrısı yapılmadı."});
  }catch{if(alive)setRun({ready:false,loading:false,busy:false,used:false,message:"Hazırlık durumu şu anda kontrol edilemiyor."})}})();return()=>{alive=false}},[]);
- async function startOneScan(){if(!run.ready||run.used||run.busy)return;
+ async function startOneScan(){if(!run.ready||(run.used&&!run.retry)||run.busy)return;
   setRun(v=>({...v,busy:true,message:"Gemini görevleri sırayla çalışıyor…"}));
-  try{const response=await fetch("/api/clients/zera-ai-runner",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({confirmTwoFreeGeminiTasks:true})});const data=await response.json();
+  try{const response=await fetch("/api/clients/zera-ai-runner",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(run.retry?{confirmOneFreeGeminiRetry:true}:{confirmTwoFreeGeminiTasks:true})});const data=await response.json();
    setRun(v=>({...v,busy:false,used:true,ready:false,message:response.ok?(data.results||[]).some(r=>r.status==="stored")?"Kaydedilen AI yanıtları var. Sonuçları görmek için sayfayı yenile.":"Sağlayıcı yanıtı kaydedilemedi: "+(data.summary||"neden belirtilmedi")+"; otomatik tekrar denenmeyecek.":"Tarama sonucu: "+(data.error||data.status||"Hata")+"; otomatik tekrar denenmeyecek."}));
   }catch{setRun(v=>({...v,busy:false,used:true,ready:false,message:"Bağlantı kesildi; kayıt kontrol edilmeden yeniden denemeyin."}))}
  }
@@ -83,10 +85,10 @@ export default function ZeraCustomerDetail(){
      <p><a href="/taramalar">Taramalar bölümünü aç →</a></p>
     </section>
     <section className="panel" style={{padding:18,marginBottom:16}}>
-     <h2>İki AI görevini sırayla çalıştır</h2>
+     <h2>{run.retry?"Tek Gemini yeniden denemesi":"İki AI görevini sırayla çalıştır"}</h2>
      <p>{run.loading?"Güvenlik koşulları kontrol ediliyor…":run.message}</p>
-     <button disabled={run.loading||run.busy||run.used||!run.ready} onClick={startOneScan} style={{padding:"12px 18px",borderRadius:9,cursor:run.ready&&!run.used?"pointer":"not-allowed"}}>{run.busy?"Çalışıyor…":"ZERA Gemini görevlerini tek onayla çalıştır"}</button>
-     <p style={{fontSize:13}}>Bu işlem en fazla iki Gemini API çağrısı yapar, ilk hatada durur ve otomatik tekrar denemez. Google arama görevleri bu çalıştırıcıya dahil değildir. Ücretli grounding, Perplexity ve OpenAI çağrıları kapalıdır.</p>
+     <button disabled={run.loading||run.busy||(run.used&&!run.retry)||!run.ready} onClick={startOneScan} style={{padding:"12px 18px",borderRadius:9,cursor:run.ready&&(!run.used||run.retry)?"pointer":"not-allowed"}}>{run.busy?"Çalışıyor…":run.retry?"ZERA için bir kez daha dene":"ZERA Gemini görevlerini tek onayla çalıştır"}</button>
+     <p style={{fontSize:13}}>{run.retry?"Bu işlem tek Gemini çağrısı yapar ve önceki kaydı korur.":"Bu işlem en fazla iki Gemini API çağrısı yapar, ilk hatada durur ve otomatik tekrar denemez."} Google arama görevleri bu çalıştırıcıya dahil değildir. Ücretli grounding, Perplexity ve OpenAI çağrıları kapalıdır.</p>
     </section>
     <section className="panel" style={{padding:18}}>
      <h2>Sonraki aşama</h2><p>API model erişimini doğrula; maliyeti sınırlı gerçek sorguları çalıştır; ham yanıtları ve kaynak kanıtlarını bu müşteriyle ilişkilendir.</p>
