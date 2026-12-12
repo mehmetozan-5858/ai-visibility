@@ -46,6 +46,7 @@ export default async function Page({searchParams}) {
     {report && <section aria-labelledby="gemini-review">
       <h2 id="gemini-review">Gemini yanıtının kaynak kontrolü</h2>
       <p>{report.date} · {report.query}</p>
+      <p>{report.reviewScope}</p>
       <p><a href="/api/client-portal/report?download=1">Güncel PDF raporunu indir</a></p>
       {report.geminiReview.map(item=><details key={item.title}>
         <summary><strong>{item.title}</strong><span className={styles.evidence}>{item.status}</span></summary>

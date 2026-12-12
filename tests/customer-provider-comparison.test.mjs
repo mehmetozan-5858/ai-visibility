@@ -46,3 +46,23 @@ test('a Gemini override allows a longer request without enabling another provide
   assert.equal(report.results[0].answer,'Gemini test answer');
  }finally{AbortSignal.timeout=timeout}
 });
+
+test('new Gemini results preserve the comparison method used in the actual request, but not credentials', async()=>{
+ const keys=['ZERA_GEMINI_MODEL','ZERA_GEMINI_SEARCH_GROUNDING_ENABLED'];
+ const prior=keys.map(key=>process.env[key]);
+ try{
+  process.env.ZERA_GEMINI_MODEL='gemini-test-version';
+  for(const mode of ['false','true']){
+   process.env.ZERA_GEMINI_SEARCH_GROUNDING_ENABLED=mode;
+   const r=await compareCustomerProviders({client,query:'Boutiques nearby',providers:['gemini'],keys:{gemini:'test-secret'},fetchImpl:async(url,options)=>{
+    assert.match(url,/gemini-test-version:generateContent$/);
+    assert.equal(Boolean(JSON.parse(options.body).tools),mode==='true');
+    return Response.json({candidates:[{content:{parts:[{text:'Sample'}]}}]});
+   }});
+   assert.deepEqual(r.results[0].measurementMethod,{model:'gemini-test-version',searchGroundingRequested:mode==='true',promptVersion:'neutral-customer-query-v1'});
+   assert.doesNotMatch(JSON.stringify(r),/test-secret/);
+  }
+ }finally{
+  keys.forEach((key,index)=>{if(prior[index]===undefined)delete process.env[key];else process.env[key]=prior[index]});
+ }
+});
