@@ -1,3 +1,4 @@
+import {hasVerifiedCustomerInstagram} from '../../../lib/customer-social-ownership.mjs';
 import {orderGuideAllowed} from '../../../lib/order-guide-access.mjs';
 import {readCustomerComparisonReport} from '../../../lib/customer-comparison-report.mjs';
 import {databasePool} from '../../../lib/database-runtime';
@@ -27,6 +28,10 @@ export async function GET(req){
       const rows=await readCustomerComparisonReport(databasePool(getDatabaseUrl()),session.clientId);
       reportEvidence={available:true,comparisonCount:rows.length};
     }catch{} // Keep the existing portal usable; do not claim evidence is ready on a read failure.
+    let instagramOwnershipVerified=false;
+    if(access.kind==="pilot"){
+      try{instagramOwnershipVerified=await hasVerifiedCustomerInstagram(databasePool(getDatabaseUrl()),session.clientId)}catch{}
+    }
     const showPilotAssessment=Boolean(process.env.CUSTOMER_ASSESSMENT_PILOT_LEAD_ID&&
       session.clientId===process.env.CUSTOMER_ASSESSMENT_PILOT_CLIENT_ID&&
       (access.kind==="pilot"||await getPilotAccess(session.clientId).catch(()=>null)));
@@ -34,6 +39,6 @@ export async function GET(req){
     const code=SERVICE_CODES.includes(profile?.requestedService)?profile.requestedService:"";
     const service=code?servicePrice({service:code,country:profile?.country||"",language}):null;
     const locale=language==="en"?"en-US":"tr-TR";
-    return privateJson({account:{...account,access,profile,reportEvidence,showPilotAssessment,orderGuidePreview:orderGuideAllowed(session.clientId)&&access.kind==='pilot'&&account.client.status==='active',showZeraChannelReport:access.kind==="pilot"&&session.clientId===process.env.ZERA_CHANNEL_REPORT_CLIENT_ID&&account.client.name==="ZERA Clothing"&&account.client.plan==="Pilot",service:service?{...service,formatted:formatMoney(service.amount,service.currency,locale)}:null},language});
+    return privateJson({account:{...account,access,profile,reportEvidence,instagramOwnershipVerified,showPilotAssessment,orderGuidePreview:orderGuideAllowed(session.clientId)&&access.kind==='pilot'&&account.client.status==='active',showZeraChannelReport:access.kind==="pilot"&&session.clientId===process.env.ZERA_CHANNEL_REPORT_CLIENT_ID&&account.client.name==="ZERA Clothing"&&account.client.plan==="Pilot",service:service?{...service,formatted:formatMoney(service.amount,service.currency,locale)}:null},language});
   }catch{return privateJson({error:en?"The customer portal could not be loaded.":"Müşteri paneli yüklenemedi."},500)}
 }
