@@ -1,4 +1,5 @@
 "use client";
+import {measuredScans} from "../lib/dashboard-snapshot.js";
 import Link from "next/link";
 import {useEffect,useMemo,useState} from "react";
 import CustomerPortal from "./CustomerPortal";
@@ -32,7 +33,7 @@ export default function CustomerPortalGate(){
   },[lang]);
 
   const latest=useMemo(()=>{
-    const scans=(account?.scans||[]).filter(x=>x.status==="completed"&&Number.isFinite(Number(x.score)));
+    const scans=measuredScans(account?.scans);
     scans.sort((a,b)=>new Date(b.completedAt||b.createdAt||0)-new Date(a.completedAt||a.createdAt||0));
     return scans[0]||null;
   },[account]);

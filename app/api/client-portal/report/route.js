@@ -1,3 +1,4 @@
+import {measuredScans} from '../../../../lib/dashboard-snapshot.js';
 import {readCustomerComparisonReport} from '../../../../lib/customer-comparison-report.mjs';
 import {databasePool} from '../../../../lib/database-runtime';
 import {getDatabaseUrl} from '../../../../lib/db';
@@ -18,7 +19,7 @@ export async function GET(req){
   if(!account)return privateJson({error:"Müşteri bulunamadı."},404);
   const access=await customerAccess(account);
   if(!access.allowed)return privateJson({error:"Aktif ücretli hesap veya onaylı pilot erişimi gerekli."},403);
-  const scans=account.scans.filter(s=>s.status==="completed"&&s.score!=null&&Number.isFinite(Number(s.score)));
+  const scans=measuredScans(account.scans);
   let comparisons=[],comparisonEvidenceUnavailable=false;
   try{comparisons=await readCustomerComparisonReport(databasePool(getDatabaseUrl()),session.clientId)}
   catch{if(!scans.length)throw Error();comparisonEvidenceUnavailable=true}

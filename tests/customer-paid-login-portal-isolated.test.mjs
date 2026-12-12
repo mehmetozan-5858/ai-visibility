@@ -1,4 +1,5 @@
 import test from "node:test";
+import {measuredScans} from "../lib/dashboard-snapshot.js";
 import {orderGuideAllowed} from "../lib/order-guide-access.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -127,12 +128,12 @@ test("authenticated paid PDF report uses only the session tenant and becomes una
   };
   const handler=compile(pdfSource,"GET",
    ["readCustomerComparisonReport","databasePool","getDatabaseUrl","customerAccess","cookies",
-    "verifyClientToken","getClientAccount","buildReportResponse","Response"],
+    "verifyClientToken","getClientAccount","buildReportResponse","measuredScans","Response"],
    [readCustomerComparisonReport,()=>fixture.db,()=>"fixture",fixture.customerAccess,
     fixture.cookies,verifyClientToken,async id=>{
      const account=await fixture.account(id);
      return account?{...account,scans:[]}:null;
-    },generate,Response]);
+    },generate,measuredScans,Response]);
   const file=await handler({url:"https://example.test/api/client-portal/report?download=1"});
   assert.equal(file.status,200);assert.equal(file.headers.get("content-type"),"application/pdf");
   assert.equal(file.headers.get("cache-control").includes("no-store"),true);

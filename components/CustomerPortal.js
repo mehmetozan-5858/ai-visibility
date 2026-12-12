@@ -1,4 +1,5 @@
 "use client";
+import {measuredScans} from "../lib/dashboard-snapshot.js";
 import EcosystemBusinessTransfer from "./EcosystemBusinessTransfer";
 import {useEffect,useMemo,useState} from "react";
 import {useLanguage} from "./LanguageProvider";
@@ -60,7 +61,7 @@ export default function CustomerPortal(){
   window.addEventListener("customer-portal-home",openHome);
   return()=>window.removeEventListener("customer-portal-home",openHome);
  },[]);
- const completed=useMemo(()=>account?.scans?.filter(x=>x.status==="completed"&&x.score!==null&&x.score!==undefined&&x.score!==""&&Number.isFinite(Number(x.score)))||[],[account]);
+ const completed=useMemo(()=>measuredScans(account?.scans),[account]);
  const latest=completed[0]||null,previous=completed[1]||null;const delta=latest&&previous?Number(latest.score)-Number(previous.score):null;
  const critical=findings.filter(x=>x.severity==="critical"||x.severity==="high").length;
  const customerWork=canWork?(account?.workItems||[]):[];
