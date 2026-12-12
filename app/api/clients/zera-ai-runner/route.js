@@ -9,6 +9,9 @@ import {getDatabaseUrl} from '../../../../lib/db';
 import {ZERA_TASKS} from '../../../../lib/zera-evidence-orchestrator.mjs';
 
 const TASKS=ZERA_TASKS.filter(task=>task.channel==='ai-answer');
+const retryTaskId='brand-ai-de-retry-1';
+const originalRetryTask=TASKS.find(task=>task.id==='brand-ai-de');
+
 const noStore={'Cache-Control':'private, no-store'};
 // Store bounded error categories, never provider payloads or credentials.
 function safeFailureReason(value){
@@ -52,7 +55,8 @@ export async function POST(req){
  const origin=enforceSameOrigin(req);if(origin)return origin;
  if(!permitted())return Response.json({error:'Free-tier pilot gate closed'},{status:403,headers:noStore});
  let body;try{body=await req.json()}catch{return Response.json({error:'Invalid JSON'},{status:400})}
- if(body?.confirmTwoFreeGeminiTasks!==true||Object.keys(body).length!==1)
+ const retry=body?.confirmOneFreeGeminiRetry===true;
+ if((!retry&&body?.confirmTwoFreeGeminiTasks!==true)||Object.keys(body).length!==1)
   return Response.json({error:'Explicit confirmation required'},{status:400});
  let client,pool;
  try{({client,pool}=await context())}catch{return Response.json({error:'ZERA or database unavailable'},{status:503})}
@@ -63,13 +67,27 @@ export async function POST(req){
    PRIMARY KEY(client_id,task_id))`);
   await pool.query('ALTER TABLE zera_ai_task_attempts ADD COLUMN IF NOT EXISTS failure_reason TEXT');
   const prior=await existing(pool,client.id);
-  if(prior.length)return Response.json({error:'Previous attempt exists; automatic further calls blocked',attempts:prior},{status:409,headers:noStore});
+  if(retry){
+   if(!originalRetryTask||prior.length!==1||prior[0].taskId!==originalRetryTask.id||
+      prior[0].status!=='provider-failed'||prior[0].comparisonId)
+    return Response.json({error:'One-time retry is unavailable'}, {status:409,headers:noStore});
+   const evidence=await pool.query(`SELECT 1 FROM public.zera_instagram_pilot_evidence e
+    JOIN public.client_pilot_access p ON p.client_id=e.client_id
+    JOIN public.customer_leads l ON l.id=e.lead_id
+    JOIN public.lead_email_challenges v ON v.lead_id=l.id AND v.email=lower(l.email)
+    WHERE e.client_id=$1 AND p.revoked_at IS NULL AND p.expires_at>now()
+      AND rtrim(lower(l.website),'/')=rtrim(e.profile_url,'/')
+      AND v.verified_at IS NOT NULL AND v.consumed_at IS NOT NULL LIMIT 1`,[client.id]);
+   if(!evidence.rows.length)return Response.json({error:'Active verified ZERA pilot required'},{status:409,headers:noStore});
+  }
+  if(!retry&&prior.length)return Response.json({error:'Previous attempt exists; automatic further calls blocked',attempts:prior},{status:409,headers:noStore});
   // Fail before claiming a task or consuming provider quota if storage is unavailable.
   try{await prepareCustomerComparisonStorage(pool,client.id)}catch{
    return Response.json({error:'Comparison storage unavailable; no provider calls made',reason:'comparison-storage-unavailable'},{status:503,headers:noStore});
   }
   const results=[];
-  for(const task of TASKS){
+  const tasks=retry?[{...originalRetryTask,id:retryTaskId}]:TASKS;
+  for(const task of tasks){
    // A durable claim is made BEFORE each call; parallel clicks cannot duplicate requests.
    const claim=await pool.query("INSERT INTO zera_ai_task_attempts(client_id,task_id,status) VALUES($1,$2,'started') ON CONFLICT DO NOTHING RETURNING task_id",[client.id,task.id]);
    if(!claim.rows.length){results.push({taskId:task.id,status:'already-attempted'});break}
