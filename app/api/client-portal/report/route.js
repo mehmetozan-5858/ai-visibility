@@ -1,3 +1,4 @@
+import {buildZeraChannelReport,zeraInstagram} from "../../../../lib/zera-channel-report.mjs";
 import {measuredScans} from '../../../../lib/dashboard-snapshot.js';
 import {readCustomerComparisonReport} from '../../../../lib/customer-comparison-report.mjs';
 import {databasePool} from '../../../../lib/database-runtime';
@@ -24,7 +25,9 @@ export async function GET(req){
   try{comparisons=await readCustomerComparisonReport(databasePool(getDatabaseUrl()),session.clientId)}
   catch{if(!scans.length)throw Error();comparisonEvidenceUnavailable=true}
   if(!scans.length&&!comparisons.length)return privateJson({error:"Tamamlanmış rapor henüz yok."},409);
-  const response=await buildReportResponse({comparisons,comparisonEvidenceUnavailable,pilot:access.kind==="pilot",clients:[account.client],clientId:session.clientId,allScans:scans.map(s=>({...s,clientId:session.clientId}))});
+  const zeraReview=access.kind==="pilot"&&session.clientId===process.env.ZERA_CHANNEL_REPORT_CLIENT_ID&&
+    account.client.name==="ZERA Clothing"&&account.client.plan==="Pilot"?buildZeraChannelReport(zeraInstagram):null;
+  const response=await buildReportResponse({zeraReview,comparisons,comparisonEvidenceUnavailable,pilot:access.kind==="pilot",clients:[account.client],clientId:session.clientId,allScans:scans.map(s=>({...s,clientId:session.clientId}))});
   for(const [key,value] of Object.entries(privateHeaders))response.headers.set(key,value);
   const disposition=response.headers.get("content-disposition");
   if(disposition&&(!req||new URL(req.url).searchParams.get("download")!=="1"))response.headers.set("content-disposition",disposition.replace("attachment;","inline;"));
