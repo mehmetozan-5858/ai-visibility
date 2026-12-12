@@ -20,3 +20,14 @@ test('unavailable attempt history must never enable a provider call',()=>{
   assert.equal(gate.blockedReason,'attempt-history-unavailable');
  }
 });
+
+test('only the two preserved failed attempts permit a timeout recovery',async()=>{
+ const {canRetryZeraTimeout}=await import('../lib/zera-attempt-gate.mjs');
+ const old={taskId:'brand-ai-de',status:'provider-failed'};
+ const timedOut={taskId:'brand-ai-de-retry-1',status:'provider-failed',failureReason:'provider-timeout'};
+ assert.equal(canRetryZeraTimeout([timedOut,old]),true);
+ assert.equal(canRetryZeraTimeout([old]),false);
+ assert.equal(canRetryZeraTimeout([old,{...timedOut,failureReason:'provider-http-429'}]),false);
+ assert.equal(canRetryZeraTimeout([old,{...timedOut,comparisonId:'saved'}]),false);
+ assert.equal(canRetryZeraTimeout([old,timedOut,{taskId:'brand-ai-de-retry-2',status:'started'}]),false);
+});

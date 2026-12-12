@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState} from "react";
+import {canRetryZeraTimeout} from "../../../lib/zera-attempt-gate.mjs";
 export default function ZeraCustomerDetail(){
  const [state,setState]=useState({loading:true,client:null,error:""});
  const [measurements,setMeasurements]=useState({loading:true,error:"",comparisons:[],verifiedCount:0});
@@ -41,11 +42,11 @@ export default function ZeraCustomerDetail(){
   if(!a.ok||!b.ok)throw Error("Hazırlık durumu okunamadı");
   const readiness=await a.json(),history=await b.json();
   const prior=history.attempts||[];
-  const retry=prior.length===1&&prior[0].taskId==="brand-ai-de"&&prior[0].status==="provider-failed"&&!prior[0].comparisonId;
+  const retry=canRetryZeraTimeout(prior);
   if(alive)setRun({retry,ready:readiness.ready===true,loading:false,busy:false,used:(history.attempts||[]).length>0,message:(history.attempts||[]).length>0?"AI görev durumu: "+history.tasks.map(t=>t.id+" "+t.status).join(", "):readiness.ready?"İki Gemini sorgusu tek onayla sırayla çalıştırılabilir.":"Tarama güvenlik kilidi kapalı; API çağrısı yapılmadı."});
  }catch{if(alive)setRun({ready:false,loading:false,busy:false,used:false,message:"Hazırlık durumu şu anda kontrol edilemiyor."})}})();return()=>{alive=false}},[]);
  async function startOneScan(){if(!run.ready||(run.used&&!run.retry)||run.busy)return;
-  setRun(v=>({...v,busy:true,message:"Gemini görevleri sırayla çalışıyor…"}));
+  setRun(v=>({...v,busy:true,message:run.retry?"Tek Gemini denemesi çalışıyor…":"Gemini görevleri sırayla çalışıyor…"}));
   try{const response=await fetch("/api/clients/zera-ai-runner",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(run.retry?{confirmOneFreeGeminiRetry:true}:{confirmTwoFreeGeminiTasks:true})});const data=await response.json();
    setRun(v=>({...v,busy:false,used:true,ready:false,message:response.ok?(data.results||[]).some(r=>r.status==="stored")?"Kaydedilen AI yanıtları var. Sonuçları görmek için sayfayı yenile.":"Sağlayıcı yanıtı kaydedilemedi: "+(data.summary||"neden belirtilmedi")+"; otomatik tekrar denenmeyecek.":"Tarama sonucu: "+(data.error||data.status||"Hata")+"; otomatik tekrar denenmeyecek."}));
   }catch{setRun(v=>({...v,busy:false,used:true,ready:false,message:"Bağlantı kesildi; kayıt kontrol edilmeden yeniden denemeyin."}))}

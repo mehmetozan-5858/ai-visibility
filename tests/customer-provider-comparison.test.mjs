@@ -34,3 +34,15 @@ test('provider exceptions never expose raw network or credential details',async(
  const result=await compareCustomerProviders({client,query:'test',providers:['gemini'],keys:{gemini:'synthetic'},fetchImpl:async()=>{throw Error('private-key-and-request-url')}});
  assert.equal(result.results[0].reason,'provider-request-failed');
 });
+
+test('a Gemini override allows a longer request without enabling another provider',async()=>{
+ const timeout=AbortSignal.timeout;
+ const durations=[];
+ AbortSignal.timeout=(ms)=>{durations.push(ms);return timeout(ms)};
+ try{
+  const {compareCustomerProviders}=await import('../lib/customer-provider-comparison.mjs');
+  const report=await compareCustomerProviders({client:{id:'test',name:'ZERA Clothing'},query:'Test',providers:['gemini'],keys:{gemini:'mock'},geminiTimeoutMs:40000,fetchImpl:async()=>Response.json({candidates:[{content:{parts:[{text:'Gemini test answer'}]}}]})});
+  assert.deepEqual(durations,[40000]);
+  assert.equal(report.results[0].answer,'Gemini test answer');
+ }finally{AbortSignal.timeout=timeout}
+});

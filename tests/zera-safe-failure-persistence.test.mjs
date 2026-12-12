@@ -28,8 +28,8 @@ test('ZERA explicit retry requires failed history and verified pilot evidence be
  const claim=source.indexOf('ON CONFLICT DO NOTHING RETURNING task_id');
  const provider=source.indexOf('await compareCustomerProviders(');
  assert.match(source,/confirmOneFreeGeminiRetry===true/);
- assert.match(source,/prior\.length!==1/);
- assert.match(source,/prior\[0\]\.status!=='provider-failed'\|\|prior\[0\]\.comparisonId/);
+ assert.match(source,/!canRetryZeraTimeout\(prior\)/);
+ assert.match(source,/geminiTimeoutMs:retry\?40000:15000/);
  assert.match(source,/retry\?\[\{\.\.\.originalRetryTask,id:retryTaskId\}\]:TASKS/);
  assert.ok(source.indexOf('FROM public.zera_instagram_pilot_evidence')<claim&&claim<provider);
 });

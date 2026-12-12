@@ -1,4 +1,4 @@
-import {summarizeZeraAttemptGate} from '../../../../lib/zera-attempt-gate.mjs';
+import {canRetryZeraTimeout,summarizeZeraAttemptGate} from '../../../../lib/zera-attempt-gate.mjs';
 import {prepareCustomerComparisonStorage} from '../../../../lib/customer-comparison-schema.mjs';
 import {requireAdmin,enforceSameOrigin} from '../../../../lib/api-security';
 import {findClientByIdentity} from '../../../../lib/repository';
@@ -9,7 +9,8 @@ import {getDatabaseUrl} from '../../../../lib/db';
 import {ZERA_TASKS} from '../../../../lib/zera-evidence-orchestrator.mjs';
 
 const TASKS=ZERA_TASKS.filter(task=>task.channel==='ai-answer');
-const retryTaskId='brand-ai-de-retry-1';
+export const maxDuration=60;
+const retryTaskId='brand-ai-de-retry-2';
 const originalRetryTask=TASKS.find(task=>task.id==='brand-ai-de');
 
 const noStore={'Cache-Control':'private, no-store'};
@@ -68,8 +69,7 @@ export async function POST(req){
   await pool.query('ALTER TABLE zera_ai_task_attempts ADD COLUMN IF NOT EXISTS failure_reason TEXT');
   const prior=await existing(pool,client.id);
   if(retry){
-   if(!originalRetryTask||prior.length!==1||prior[0].taskId!==originalRetryTask.id||
-      prior[0].status!=='provider-failed'||prior[0].comparisonId)
+   if(!originalRetryTask||!canRetryZeraTimeout(prior))
     return Response.json({error:'One-time retry is unavailable'}, {status:409,headers:noStore});
    const evidence=await pool.query(`SELECT 1 FROM public.zera_instagram_pilot_evidence e
     JOIN public.client_pilot_access p ON p.client_id=e.client_id
@@ -91,18 +91,19 @@ export async function POST(req){
    // A durable claim is made BEFORE each call; parallel clicks cannot duplicate requests.
    const claim=await pool.query("INSERT INTO zera_ai_task_attempts(client_id,task_id,status) VALUES($1,$2,'started') ON CONFLICT DO NOTHING RETURNING task_id",[client.id,task.id]);
    if(!claim.rows.length){results.push({taskId:task.id,status:'already-attempted'});break}
+   const startedAt=Date.now();
    try{
-    const comparison=await compareCustomerProviders({client,query:task.query,providers:['gemini'],keys:{gemini:process.env.GEMINI_API_KEY}});
+    const comparison=await compareCustomerProviders({client,query:task.query,providers:['gemini'],keys:{gemini:process.env.GEMINI_API_KEY},geminiTimeoutMs:retry?40000:15000});
     const response=comparison.results.find(r=>r.provider==='gemini');
     if(!response||!['source-supported-answer','answer-received-unverified'].includes(response.status)){
      const reason=safeFailureReason(response?.reason||response?.status||'no-answer');
      await pool.query("UPDATE zera_ai_task_attempts SET status='provider-failed',failure_reason=$3 WHERE client_id=$1 AND task_id=$2",[client.id,task.id,reason]);
-     results.push({taskId:task.id,status:'provider-failed',reason});
+     results.push({taskId:task.id,status:'provider-failed',reason,elapsedMs:Date.now()-startedAt});
      // Stop at first failure; never burn remaining quota on a failing provider.
      break;
     }
     const saved=await storeCustomerComparison({clientId:client.id,comparison,attemptTaskId:task.id});
-    results.push({taskId:task.id,status:'stored',verified:response.verified===true,comparisonId:saved.id});
+    results.push({taskId:task.id,status:'stored',verified:response.verified===true,comparisonId:saved.id,elapsedMs:Date.now()-startedAt});
    }catch{
     await pool.query("UPDATE zera_ai_task_attempts SET status='error',failure_reason='internal-error' WHERE client_id=$1 AND task_id=$2",[client.id,task.id]).catch(()=>{});
     results.push({taskId:task.id,status:'error'});

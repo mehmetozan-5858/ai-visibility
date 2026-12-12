@@ -26,7 +26,11 @@ export async function GET(req){
     let reportEvidence={available:false,comparisonCount:0};
     try{
       const rows=await readCustomerComparisonReport(databasePool(getDatabaseUrl()),session.clientId);
-      reportEvidence={available:true,comparisonCount:rows.length};
+      const latestGemini=access.kind==="pilot"&&account.client.name==="ZERA Clothing"
+        ?rows.find(row=>row.results.some(result=>result.provider==="gemini")):null;
+      reportEvidence={available:true,comparisonCount:rows.length,
+        ...(latestGemini?{latestGemini:{query:latestGemini.query,createdAt:latestGemini.createdAt,
+          results:latestGemini.results.filter(result=>result.provider==="gemini").map(({answer,verified})=>({answer,verified}))}}:{})};
     }catch{} // Keep the existing portal usable; do not claim evidence is ready on a read failure.
     let instagramOwnershipVerified=false;
     if(access.kind==="pilot"){
