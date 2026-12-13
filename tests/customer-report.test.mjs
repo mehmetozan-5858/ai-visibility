@@ -1,13 +1,14 @@
+import {measuredScans} from '../lib/dashboard-snapshot.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {PDFDocument} from 'pdf-lib';
 import {buildReportResponse} from '../lib/report-pdf.js';
 const source=(await fs.readFile(new URL('../app/api/client-portal/report/route.js',import.meta.url),'utf8')).replace(/^import .*;$/gm,'').replace(/export /g,'');
-function endpoint({comparisons=[],pilot=false,session={clientId:'own'},account={client:{id:'own',status:'active'},payments:[{status:'paid'}],scans:[{status:'completed',score:42}]}}={}){
+function endpoint({renderReport,comparisons=[],pilot=false,session={clientId:'own'},account={client:{id:'own',status:'active'},payments:[{status:'paid'}],scans:[{status:'completed',score:42}]}}={}){
  const builds=[],reads=[];
- const get=new Function('cookies','verifyClientToken','getClientAccount','buildReportResponse','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl',source+';return GET')(
- async()=>({get:()=>({value:'token'})}),async()=>session,async id=>{assert.equal(id,'own');return account},async data=>{builds.push(data);return new Response('pdf',{headers:{'content-disposition':'attachment; filename=report.pdf'}})},async a=>({allowed:!!a&&a.client?.status!=='payment-review'&&(pilot||(a.payments||[]).some(p=>p.status==='paid')),kind:pilot?'pilot':'paid'}),async (_pool,id)=>{reads.push(id);return comparisons},()=>({}),()=> 'fixture');
+ const get=new Function('cookies','verifyClientToken','getClientAccount','buildReportResponse','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans',source+';return GET')(
+ async()=>({get:()=>({value:'token'})}),async()=>session,async id=>{assert.equal(id,'own');return account},async data=>{builds.push(data);if(renderReport)return renderReport(data);return new Response('pdf',{headers:{'content-disposition':'attachment; filename=report.pdf'}})},async a=>({allowed:!!a&&a.client?.status!=='payment-review'&&(pilot||(a.payments||[]).some(p=>p.status==='paid')),kind:pilot?'pilot':'paid'}),async (_pool,id)=>{reads.push(id);return comparisons},()=>({}),()=> 'fixture',measuredScans);
  return {get,builds,reads};
 }
 test('customer report requires session, payment, completed scan and ignores requested customer ID',async()=>{
@@ -36,4 +37,43 @@ test('existing scored report does not depend on comparison storage; unauthorized
  for(const config of [{session:null},{account:null},{account:{client:{status:'active'},payments:[],scans:[]}}]){
   const denied=endpoint(config);await denied.get();assert.deepEqual(denied.reads,[]);
  }
+});
+
+test('invalid completed scores do not become downloadable measurements',async()=>{
+ const scans=[null,'',true,-1,101].map(score=>({status:'completed',score}));
+ const {get,builds,reads}=endpoint({account:{client:{id:'own',status:'active'},payments:[{status:'paid'}],scans}});
+ assert.equal((await get()).status,409);
+ assert.deepEqual(builds,[]);
+ assert.deepEqual(reads,['own']);
+});
+
+test('PDF preview and download retain the same customer and report', async () => {
+ const {get,builds}=endpoint();
+ const url='https://example.com/api/client-portal/report';
+ const preview=await get(new Request(url));
+ const download=await get(new Request(url+'?download=1&clientId=other'));
+ assert.equal(preview.status,200);
+ assert.equal(download.status,200);
+ assert.match(preview.headers.get('content-disposition'),/^inline;/);
+ assert.match(download.headers.get('content-disposition'),/^attachment;/);
+ assert.deepEqual(builds[0],builds[1]);
+ assert.equal(builds[1].clientId,'own');
+});
+
+test('pilot preview and download both render a readable evidence PDF', async () => {
+ const comparisons=[{clientId:'own',query:'Pilot başvurusu',results:[
+  {provider:'gemini',status:'answer-received-unverified',answer:'Örnek analiz kanıtı'},
+ ]}];
+ const {get,reads,builds}=endpoint({renderReport:buildReportResponse,pilot:true,comparisons,
+  account:{client:{id:'own',name:'Pilot Müşteri',status:'active'},payments:[],scans:[]}});
+ const url='https://example.com/api/client-portal/report';
+ for(const [query,disposition] of [['','inline'],['?download=1','attachment']]){
+  const response=await get(new Request(url+query));
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('content-type'),'application/pdf');
+  assert.ok(response.headers.get('content-disposition').startsWith(disposition+';'));
+  assert.ok((await PDFDocument.load(await response.arrayBuffer())).getPageCount()>0);
+ }
+ assert.deepEqual(reads,['own','own']);
+ assert.deepEqual(builds[0],builds[1]);
 });

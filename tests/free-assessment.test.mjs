@@ -24,6 +24,9 @@ test('scores require sufficient distinct recent unbiased complete samples',()=>{
  const ready=freeAssessmentEvidence(entity,[run()],{now});assert.equal(ready.score,50);assert.equal(ready.samples,6);
  for(const r of [run(observations.slice(0,5)),run(observations.map(o=>({...o,provider:'only'}))),run(observations.map(o=>({...o,query:'same'}))),run(observations.map(o=>({...o,brandPrompted:true}))),run(observations.map(o=>({...o,truncated:true}))),{...run(),entityId:'another'},{...run(),domain:'other.com'},{...run(),createdAt:new Date(now-15*86400000).toISOString()},{...run(),createdAt:new Date(now+1000).toISOString()}])assert.equal(freeAssessmentEvidence(entity,[r],{now}).score,null);
  assert.equal(freeAssessmentEvidence(entity,[run(),run(observations.map(o=>({...o,model:'other'})))],{now}).samples,6);
+ const malformed=run([...observations.slice(0,5),{...observations[5],query:'  '},null,{...observations[5],query:42}]);
+ assert.equal(freeAssessmentEvidence(entity,[malformed],{now}).score,null);
+ assert.equal(freeAssessmentEvidence(entity,[run({legacy:true}),run()],{now}).score,50);
  const newer={...run(observations.map(o=>({...o,brandMentioned:false}))),createdAt:new Date(now+1000).toISOString()};assert.equal(freeAssessmentEvidence(entity,[run(),newer],{now:now+1000}).score,0);
  assert.equal(JSON.stringify(ready).includes('Recorded response'),false);
 });
