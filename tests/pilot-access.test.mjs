@@ -29,3 +29,15 @@ test('pilot report UI is reachable and paid implementation actions stay hidden',
  assert.match(portal,/account\?\.access\?\.kind==="paid"/);
  assert.match(portal,/account\?\.access\?\.kind==="pilot"\?<StatusPill/);
 });
+
+test('payment review accounts cannot use an existing pilot grant', async()=>{
+ pilot={email:'owner@example.com',expiresAt:'2099-01-01'};
+ try {
+  queries=[];
+  const account={client:{id:'client',status:'payment-review'},payments:[]};
+  assert.deepEqual(await customerAccess(account),{allowed:false});
+  assert.deepEqual(queries,[]);
+ } finally {
+  pilot=null;
+ }
+});
