@@ -5,7 +5,7 @@ import {getOrCreatePaymentIntent,recordPaymentConsent} from '../../../../lib/rep
 import {servicePrice,PADDLE_SERVICE_CODES} from '../../../../lib/regional-pricing';
 import {paymentMatchesPlan} from '../../../../lib/hosted-checkout';
 import {checkRateLimit,enforceSameOrigin} from '../../../../lib/api-security';
-import {buildPaddleTransactionPayload,createPaddleLiveTransaction} from '../../../../lib/paddle-checkout';
+import {buildPaddleTransactionPayload,createPaddleLiveTransaction,verifyPaddleInitialScanCatalog} from '../../../../lib/paddle-checkout';
 
 export async function POST(req){
   const origin=enforceSameOrigin(req);if(origin)return origin;
@@ -19,12 +19,13 @@ export async function POST(req){
     if(!paddleLiveReadiness({service:access.service,origin:req.url}).ready)return Response.json({code:'paddle-unavailable',error:'Kartla ödeme henüz kullanıma açık değil. Destek ekibiyle iletişime geçebilirsiniz.'},{status:503});
     const profile=await getClientProfile(access.clientId);
     const plan=servicePrice({service:access.service,country:profile?.country||'Türkiye',language:'tr'});
-    const payment=await getOrCreatePaymentIntent(access.clientId,plan.name,plan.setupAmount,plan.monthlyAmount,plan.currency);
-    if(!paymentMatchesPlan(payment,plan))return Response.json({error:'Ödeme kaydı paketle eşleşmiyor.'},{status:409});
-    if(!['pending','customer-reported'].includes(payment.status))return Response.json({error:'Bu ödeme için yeni kart işlemi başlatılamaz.'},{status:409});
     const apiKey=process.env.PADDLE_LIVE_API_KEY||'';
     const clientToken=process.env.NEXT_PUBLIC_PADDLE_LIVE_CLIENT_TOKEN||'';
     if(!apiKey||!clientToken)return Response.json({error:'Paddle canlı ödeme yapılandırması tamamlanmamış.'},{status:503});
+    await verifyPaddleInitialScanCatalog({apiKey,plan});
+    const payment=await getOrCreatePaymentIntent(access.clientId,plan.name,plan.setupAmount,plan.monthlyAmount,plan.currency);
+    if(!paymentMatchesPlan(payment,plan))return Response.json({error:'Ödeme kaydı paketle eşleşmiyor.'},{status:409});
+    if(!['pending','customer-reported'].includes(payment.status))return Response.json({error:'Bu ödeme için yeni kart işlemi başlatılamaz.'},{status:409});
     const payload=buildPaddleTransactionPayload({
       plan,payment,clientId:access.clientId,
       taxCategory:process.env.PADDLE_LIVE_TAX_CATEGORY||'saas'
@@ -35,6 +36,9 @@ export async function POST(req){
   }catch(error){
     const code=String(error?.message||error).slice(0,120);
     console.error('Paddle live checkout creation failed',code);
+    if(['paddle-catalog-mismatch','paddle-catalog-unavailable'].includes(code)){
+      return Response.json({code:'paddle-catalog-not-verified',error:'Ödeme fiyatı doğrulanamadı. Ödeme oturumu açılmadı; lütfen daha sonra tekrar deneyin.'},{status:503});
+    }
     if(code==='transaction_checkout_not_enabled'){
       return Response.json({
         code:'paddle-live-not-enabled',
