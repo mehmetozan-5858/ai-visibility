@@ -1,3 +1,4 @@
+import {zeraAppendixForCustomerReport} from '../lib/zera-channel-report.mjs';
 import {measuredScans} from '../lib/dashboard-snapshot.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,8 +8,8 @@ import {buildReportResponse} from '../lib/report-pdf.js';
 const source=(await fs.readFile(new URL('../app/api/client-portal/report/route.js',import.meta.url),'utf8')).replace(/^import .*;$/gm,'').replace(/export /g,'');
 function endpoint({comparisonReadFails=false,comparisons=[],pilot=false,session={clientId:'own'},account={client:{id:'own',status:'active'},payments:[{status:'paid'}],scans:[{status:'completed',score:42}]}}={}){
  const builds=[],reads=[];
- const get=new Function('cookies','verifyClientToken','getClientAccount','buildReportResponse','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans',source+';return GET')(
- async()=>({get:()=>({value:'token'})}),async()=>session,async id=>{assert.equal(id,'own');return account},async data=>{builds.push(data);return new Response('pdf',{headers:{'content-disposition':'attachment; filename=report.pdf'}})},async a=>({allowed:!!a&&a.client?.status!=='payment-review'&&(pilot||(a.payments||[]).some(p=>p.status==='paid')),kind:pilot?'pilot':'paid'}),async (_pool,id)=>{reads.push(id);if(comparisonReadFails)throw Error("private-db-error");return comparisons},()=>({}),()=> 'fixture',measuredScans);
+ const get=new Function('cookies','verifyClientToken','getClientAccount','buildReportResponse','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans','zeraAppendixForCustomerReport',source+';return GET')(
+ async()=>({get:()=>({value:'token'})}),async()=>session,async id=>{assert.equal(id,'own');return account},async data=>{builds.push(data);return new Response('pdf',{headers:{'content-disposition':'attachment; filename=report.pdf'}})},async a=>({allowed:!!a&&a.client?.status!=='payment-review'&&(pilot||(a.payments||[]).some(p=>p.status==='paid')),kind:pilot?'pilot':'paid'}),async (_pool,id)=>{reads.push(id);if(comparisonReadFails)throw Error("private-db-error");return comparisons},()=>({}),()=> 'fixture',measuredScans, zeraAppendixForCustomerReport);
  return {get,builds,reads};
 }
 test('customer report requires session, payment, completed scan and ignores requested customer ID',async()=>{

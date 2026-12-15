@@ -1,3 +1,4 @@
+import {verifyPaddleInitialScanCatalog} from '../lib/paddle-checkout.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,6 +36,7 @@ function checkoutRoute(env){
   PADDLE_SERVICE_CODES:['business-diagnosis','business-monitoring'],paymentMatchesPlan:()=>true,
   checkRateLimit:()=>null,enforceSameOrigin:()=>null,
   buildPaddleTransactionPayload:()=>({fixture:true}),
+  verifyPaddleInitialScanCatalog,
   createPaddleLiveTransaction:async()=>{calls.provider++;return {transactionId:'fixture-transaction',status:'draft'}},
   paddleLiveReadiness:args=>paddleLiveReadiness({...args,env}),
   process:{env},

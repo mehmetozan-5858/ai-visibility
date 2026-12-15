@@ -1,3 +1,4 @@
+import {zeraAppendixForCustomerReport} from '../lib/zera-channel-report.mjs';
 import {measuredScans} from '../lib/dashboard-snapshot.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,11 +7,11 @@ import {readFile} from 'node:fs/promises';
 const source=(await readFile(new URL('../app/api/client-portal/report/route.js',import.meta.url),'utf8')).replace(/^import .*;\s*$/gm,'').replace(/export /g,'');
 function handler({session={clientId:'own-client'},account={client:{id:'own-client'},scans:[]},allowed=true,failRead=false,comparisons=[]}={}){
  const calls=[];
- const names=['cookies','verifyClientToken','getClientAccount','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans','buildReportResponse'];
+ const names=['cookies','verifyClientToken','getClientAccount','customerAccess','readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans','buildReportResponse','zeraAppendixForCustomerReport'];
  const values=[async()=>({get:()=>({value:'synthetic-session'})}),async()=>session,
   async id=>{calls.push(['account',id]);return account},async()=>({allowed}),
   async(_pool,id)=>{calls.push(['evidence',id]);if(failRead)throw Error('private-storage-detail');return comparisons},
-  ()=>({}),()=>'',measuredScans,async input=>{calls.push(['pdf',input.clientId]);return new Response('synthetic-pdf',{headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename=report.pdf'}})}];
+  ()=>({}),()=>'',measuredScans,async input=>{calls.push(['pdf',input.clientId]);return new Response('synthetic-pdf',{headers:{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename=report.pdf'}})},zeraAppendixForCustomerReport];
  return {get:new Function(...names,source+';return GET;')(...values),calls};
 }
 function checkPrivate(response){
