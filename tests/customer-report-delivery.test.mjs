@@ -53,3 +53,31 @@ test('comparison outage is explicit when historical scans exist; without scans n
   if(hasScan){assert.equal(builds[0].comparisonEvidenceUnavailable,true);assert.deepEqual(builds[0].comparisons,[])}
  }
 });
+
+test('verified ZERA pilot email receives the same dated eight-channel appendix as download; no other customer does',async()=>{
+ const {buildZeraChannelReport,zeraInstagram}=await import('../lib/zera-channel-report.mjs');
+ const {buildReportResponse}=await import('../lib/report-pdf.js');
+ const {PDFDocument}=await import('pdf-lib');
+ const env={RESEND_API_KEY:'fixture',RESEND_FROM_EMAIL:'reports@example.org',ZERA_CHANNEL_REPORT_CLIENT_ID:own};
+ const reportInputs=[];
+ const comparison={clientId:own,query:'Fixture comparison',createdAt:'2026-12-13T00:00:00Z',results:[{provider:'gemini',status:'answer-received-unverified',answer:'Fixture answer'}]};
+ for(const [configuredClientId,kind,recordId,present] of [[own,'pilot',own,true],[other,'pilot',own,false],[own,'paid',own,false],[own,'pilot',other,false]]){
+  const f=fixture({
+   settings:()=>({...env,ZERA_CHANNEL_REPORT_CLIENT_ID:configuredClientId}),
+   getAccount:async()=>({client:{id:recordId,name:'ZERA Clothing',plan:'Pilot'},scans:[]}),
+   getAccess:async()=>({allowed:true,kind,email:'own@example.org'}),
+   readComparisons:async()=>[comparison],
+   buildReport:async input=>{reportInputs.push(input);return buildReportResponse({...input,clients:[{...input.clients[0],id:own}]})}
+  });
+  assert.equal((await f.handler(f.request())).status,200);
+  const input=reportInputs.at(-1);
+  assert.deepEqual(input.zeraReview,present?buildZeraChannelReport(zeraInstagram):undefined);
+  if(present){
+   assert.equal(input.zeraReview.findings.length,8);
+   assert.match(input.zeraReview.reviewScope,/Sonraki yanıtlar/);
+   const attached=await PDFDocument.load(Buffer.from(f.sends[0].payload.attachments[0].content,'base64'));
+   const download=await buildReportResponse(input);
+   assert.equal(attached.getPageCount(),(await PDFDocument.load(await download.arrayBuffer())).getPageCount());
+  }
+ }
+});
