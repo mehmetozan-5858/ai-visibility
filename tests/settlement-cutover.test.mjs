@@ -8,22 +8,27 @@ const id='11111111-1111-4111-8111-111111111111'
 const account={client:{id,status:'active'},payments:[{status:'paid'}]}
 test('only a verified payment or an existing bank grant opens the paid portal',async()=>{
  for(const [bank,proof,allowed] of [[false,false,false],[true,false,true],[false,true,true]]){
+  let refunded=false
   const pool={query:async(sql,args)=>{
    assert.equal(args[0],id)
    if(sql.includes('preexisting_bank_access_20261216')){
     assert.match(sql,/p.id=g.payment_id AND p.client_id=g.client_id/)
-    return {rows:bank?[{}]:[]}
+    assert.ok(sql.includes("p.status='paid'"))
+    return {rows:bank&&!refunded?[{}]:[]}
    }
    if(sql.includes('verified_customer_settlements')){
     assert.match(sql,/e.entity_id=s.transaction_id/)
     assert.match(sql,/e.payment_id=s.payment_id/)
-    return {rows:proof?[{}]:[]}
+    assert.ok(sql.includes("p.status='paid'"))
+    return {rows:proof&&!refunded?[{}]:[]}
    }
    return {rows:[]}
   }}
   const access=new Function('process','databasePool','getDatabaseUrl','initializeSchema',code('customer-settlement-proof.mjs')+'\n'+code('pilot-access.js')+';return customerAccess')(env,()=>pool,()=>'offline',async()=>{})
   assert.equal((await access(account)).allowed,allowed)
   assert.equal((await access({...account,client:{id,status:'payment-review'}})).allowed,false)
+  assert.equal((await access({...account,payments:Array.from({length:20},()=>({status:'pending'}))})).allowed,allowed)
+  refunded=true
   assert.equal((await access({...account,payments:[{status:'refunded'}]})).allowed,false)
  }
 })
