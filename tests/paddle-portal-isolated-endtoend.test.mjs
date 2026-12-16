@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {createHmac,randomUUID,timingSafeEqual} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {PGlite} from "@electric-sql/pglite";
+import {PDFDocument} from "pdf-lib";
+import {buildReportResponse} from "../lib/report-pdf.js";
+import {measuredScans} from "../lib/dashboard-snapshot.js";
 
 /** Unprivileged isolated PostgreSQL emulator; never calls Paddle or Neon. */
 async function harness(){
@@ -113,7 +116,7 @@ test("wrong currency and tenant, preexisting paid label and missing proof table 
 });
 
 
-test("webhook HTTP handler rejects forged signature and accepts synthetic completed payment only once",async()=>{
+test("protected PDF opens only for own customer after authentic synthetic webhook, and replay cannot mint proof",async()=>{
  const oldFlag=process.env.CUSTOMER_SETTLEMENT_PROOF_ENABLED;
  const oldSecret=process.env.PADDLE_LIVE_WEBHOOK_SECRET;
  process.env.CUSTOMER_SETTLEMENT_PROOF_ENABLED="true";
@@ -130,11 +133,46 @@ test("webhook HTTP handler rejects forged signature and accepts synthetic comple
   const ts=Math.floor(Date.now()/1000);
   const sig=createHmac("sha256",process.env.PADDLE_LIVE_WEBHOOK_SECRET).update(ts+":"+raw).digest("hex");
   const request=signature=>({text:async()=>raw,headers:{get:k=>k==="paddle-signature"?signature:null}});
+  const sourceAt=async path=>(await readFile(new URL(path,import.meta.url),"utf8"))
+   .replace(/^import .*;\s*$/gm,"").replace(/^export /gm,"");
+  const sqlPool={query:(...args)=>db.query(...args)};
+  const verified=new Function("databasePool","getDatabaseUrl",
+   await sourceAt("../lib/customer-settlement-proof.mjs")+";return customerHasVerifiedSettlement;")(()=>sqlPool,()=>"isolated");
+  const access=new Function("databasePool","getDatabaseUrl","initializeSchema","customerHasVerifiedSettlement",
+   await sourceAt("../lib/pilot-access.js")+";return customerAccess;")(
+    ()=>sqlPool,()=>"isolated",async (p,_name,init)=>init(p),verified);
+  let session=null;const comparisonReads=[];
+  const GET=new Function("cookies","verifyClientToken","getClientAccount","buildReportResponse","customerAccess",
+   "readCustomerComparisonReport","databasePool","getDatabaseUrl","measuredScans","zeraAppendixForCustomerReport",
+   await sourceAt("../app/api/client-portal/report/route.js")+";return GET;")(
+    async()=>({get:()=>null}),async()=>session,
+    async id=>({client:(await db.query("SELECT * FROM clients WHERE id=$1",[id])).rows[0],
+      payments:[],scans:[{status:"completed",score:42,createdAt:"2026-12-01T00:00:00Z",results:[]}]}),
+    buildReportResponse,access,async(_pool,id)=>{comparisonReads.push(id);return [];},
+    ()=>sqlPool,()=>"isolated",measuredScans,()=>null);
+  await db.query("INSERT INTO clients(id,name,domain,status) VALUES($1,'Synthetic B','other.invalid','active')",[other]);
+  const download=new Request("https://example.invalid/api/client-portal/report?download=1&clientId="+other);
+  assert.equal((await GET(download)).status,401);
+  session={clientId:client};
+  assert.equal((await GET(download)).status,403);
+  assert.deepEqual(comparisonReads,[]);
   const forged=await POST(request("ts="+ts+";h1="+"f".repeat(64)));
   assert.equal(forged.status,401);assert.equal(await allowed(db,client),false);
+  assert.equal((await GET(download)).status,403);
+  assert.deepEqual(comparisonReads,[]);
   const valid=await POST(request("ts="+ts+";h1="+sig));
   assert.equal(valid.status,200);assert.equal((await valid.json()).recorded,true);
   assert.equal(await allowed(db,client),true);
+  const pdf=await GET(download);
+  assert.equal(pdf.status,200);
+  assert.equal(pdf.headers.get("content-type"),"application/pdf");
+  assert.match(pdf.headers.get("content-disposition"),/^attachment;/);
+  assert.match(pdf.headers.get("cache-control"),/private.*no-store/);
+  assert.deepEqual(comparisonReads,[client]);
+  assert.ok((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount()>0);
+  session={clientId:other};
+  assert.equal((await GET(download)).status,403);
+  assert.deepEqual(comparisonReads,[client]);
   const duplicate=await POST(request("ts="+ts+";h1="+sig));
   assert.equal(duplicate.status,200);assert.equal((await duplicate.json()).duplicate,true);
   assert.equal((await db.query("SELECT count(*)::int AS total FROM verified_customer_settlements")).rows[0].total,1);
