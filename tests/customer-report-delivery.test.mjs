@@ -93,7 +93,7 @@ test('generic report email matches the downloadable PDF through provider failure
  const db=new PGlite();try{
   const pool={
    query:(...args)=>db.query(...args),
-   connect:async()=>({release:()=>{},query:(sql,args)=>sql.includes('pg_try_advisory_lock')
+   connect:async()=>({release:()=>{},query:async(sql,args)=>sql.includes('pg_try_advisory_lock')
      ?{rows:[{acquired:true}]}
      :sql.includes('pg_advisory_unlock')?{rows:[]}:db.query(sql,args)})
   };
@@ -119,6 +119,7 @@ test('generic report email matches the downloadable PDF through provider failure
       pool,send:async(k,p)=>{batches.push({key:k,payload:p});if(batches.length===1)throw Error('synthetic-provider-failure');return {id:'fixture-provider-id'};}
     })});
   assert.equal((await f.handler(f.request())).status,503);
+  assert.equal(batches.length,1);
   const sent=await f.handler(f.request());
   assert.equal(sent.status,200);
   assert.deepEqual(await sent.json(),{ok:true,status:'provider-accepted',duplicate:false,
