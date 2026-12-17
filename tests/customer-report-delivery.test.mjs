@@ -81,3 +81,62 @@ test('verified ZERA pilot email receives the same dated eight-channel appendix a
   }
  }
 });
+
+
+test('generic report email matches the downloadable PDF through provider failure, retry and deduplication',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {PDFDocument,PDFArray,decodePDFRawStream}=await import('pdf-lib');
+ const {buildReportResponse}=await import('../lib/report-pdf.js');
+ const {measuredScans}=await import('../lib/dashboard-snapshot.js');
+ const source=async file=>(await readFile(new URL(file,import.meta.url),'utf8'))
+   .replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'');
+ const db=new PGlite();try{
+  const pool={
+   query:(...args)=>db.query(...args),
+   connect:async()=>({release:()=>{},query:async(sql,args)=>sql.includes('pg_try_advisory_lock')
+     ?{rows:[{acquired:true}]}
+     :sql.includes('pg_advisory_unlock')?{rows:[]}:db.query(sql,args)})
+  };
+  const deliverOnce=new Function('databasePool','getDatabaseUrl','initializeSchema',
+   await source('../lib/email-delivery.js')+';return deliverOnce;')(
+    ()=>pool,()=> 'isolated',async(p,_name,init)=>init(p));
+  const account={client:{id:own,name:'Genel Test Müşterisi',status:'active',domain:'fixture.invalid'},scans:[
+   {status:'completed',score:42,createdAt:'2026-12-16T12:00:00Z',results:[]}
+  ]};
+  const comparison=async()=>[];
+  const access=async()=>({allowed:true,kind:'paid'});
+  const get=new Function('cookies','verifyClientToken','getClientAccount','buildReportResponse','customerAccess',
+    'readCustomerComparisonReport','databasePool','getDatabaseUrl','measuredScans','zeraAppendixForCustomerReport',
+    await source('../app/api/client-portal/report/route.js')+';return GET;')(
+     async()=>({get:()=>null}),async()=>({clientId:own}),async()=>account,buildReportResponse,access,
+     comparison,()=>pool,()=> 'isolated',measuredScans,()=>null);
+  const getRes=await get(new Request('https://example.org/api/client-portal/report?download=1'));
+  assert.equal(getRes.status,200);
+  const download=await PDFDocument.load(await getRes.arrayBuffer());
+  const batches=[];
+  const f=fixture({getPool:()=>pool,getAccount:async()=>account,getAccess:access,readComparisons:comparison,
+    buildReport:buildReportResponse,deliver:(key,payload,finalize)=>deliverOnce(key,payload,finalize,{
+      pool,send:async(k,p)=>{batches.push({key:k,payload:p});if(batches.length===1)throw Error('synthetic-provider-failure');return {id:'fixture-provider-id'};}
+    })});
+  assert.equal((await f.handler(f.request())).status,503);
+  assert.equal(batches.length,1);
+  const sent=await f.handler(f.request());
+  assert.equal(sent.status,200);
+  assert.deepEqual(await sent.json(),{ok:true,status:'provider-accepted',duplicate:false,
+    message:'Rapor e-posta sağlayıcısına iletildi; gelen kutusuna teslim henüz doğrulanmadı.'});
+  const repeated=await f.handler(f.request());
+  assert.equal((await repeated.json()).duplicate,true);
+  assert.equal(batches.length,2);
+  assert.deepEqual(batches[1],batches[0]);
+  const received=await PDFDocument.load(Buffer.from(batches[1].payload.attachments[0].content,'base64'));
+  const pageContent=pdf=>pdf.getPages().map(page=>{
+   const contents=page.node.Contents();
+   const streams=contents instanceof PDFArray?contents.asArray().map(ref=>pdf.context.lookup(ref)):[contents];
+   return streams.map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('hex'));
+  });
+  assert.equal(received.getPageCount(),download.getPageCount());
+  const streams=pageContent(download);
+  assert.ok(streams.length>0);
+  assert.deepEqual(pageContent(received),streams);
+ }finally{await db.close();}
+});
