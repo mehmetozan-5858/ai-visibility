@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
+import {PDFArray,PDFDocument,PDFRawStream,decodePDFRawStream} from 'pdf-lib';
+import {buildReportResponse} from '../lib/report-pdf.js';
 import {PGlite} from '@electric-sql/pglite';
 import {measuredScans} from '../lib/dashboard-snapshot.js';
 
@@ -41,6 +43,25 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
     const account=await readAccount('customer');
     assert.equal(account.scans.filter(row=>row.status==='pending').length,30);
     assert.deepEqual(measuredScans(account.scans).map(row=>[row.id,row.score]),[['latest-valid',0]]);
+    const response=await buildReportResponse({
+      clientId:account.client.id,
+      clients:[account.client],
+      allScans:account.scans.map(scan=>({...scan,clientId:account.client.id}))
+    });
+    assert.equal(response.status,200);
+    const pdf=await PDFDocument.load(await response.arrayBuffer());
+    const pageOperators=pdf.getPages().flatMap(page=>{
+      const contents=page.node.Contents();
+      const streams=contents instanceof PDFArray
+        ?Array.from({length:contents.size()},(_,index)=>contents.lookup(index,PDFRawStream))
+        :[contents];
+      return streams.map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii'));
+    }).join('\n');
+    // The score line uses the standard Helvetica font and a hex string text operator.
+    const scoreText=score=>'<'+Buffer.from('Kayitli tarama skoru: '+score+'/100').toString('hex').toUpperCase()+'> Tj';
+    assert.ok(pageOperators.includes(scoreText(0)));
+    assert.ok(!pageOperators.includes(scoreText(91)));
+
     await db.exec(`UPDATE scans SET status='completed',score=42 WHERE id='pending-30'`);
     const updated=await readAccount('customer');
     assert.equal(updated.scans.length,30);
