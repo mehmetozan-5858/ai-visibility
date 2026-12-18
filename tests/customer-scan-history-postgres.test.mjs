@@ -43,20 +43,23 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
     const account=await readAccount('customer');
     assert.equal(account.scans.filter(row=>row.status==='pending').length,30);
     assert.deepEqual(measuredScans(account.scans).map(row=>[row.id,row.score]),[['latest-valid',0]]);
-    const response=await buildReportResponse({
-      clientId:account.client.id,
-      clients:[account.client],
-      allScans:account.scans.map(scan=>({...scan,clientId:account.client.id}))
-    });
-    assert.equal(response.status,200);
-    const pdf=await PDFDocument.load(await response.arrayBuffer());
-    const pageOperators=pdf.getPages().flatMap(page=>{
-      const contents=page.node.Contents();
-      const streams=contents instanceof PDFArray
-        ?Array.from({length:contents.size()},(_,index)=>contents.lookup(index,PDFRawStream))
-        :[contents];
-      return streams.map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii'));
-    }).join('\n');
+    const readPdfOperators=async account=>{
+      const response=await buildReportResponse({
+        clientId:account.client.id,
+        clients:[account.client],
+        allScans:account.scans.map(scan=>({...scan,clientId:account.client.id}))
+      });
+      assert.equal(response.status,200);
+      const pdf=await PDFDocument.load(await response.arrayBuffer());
+      return pdf.getPages().flatMap(page=>{
+        const contents=page.node.Contents();
+        const streams=contents instanceof PDFArray
+          ?Array.from({length:contents.size()},(_,index)=>contents.lookup(index,PDFRawStream))
+          :[contents];
+        return streams.map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii'));
+      }).join('\n');
+    };
+    const pageOperators=await readPdfOperators(account);
     // The score line uses the standard Helvetica font and a hex string text operator.
     const scoreText=score=>'<'+Buffer.from('Kayitli tarama skoru: '+score+'/100').toString('hex').toUpperCase()+'> Tj';
     assert.ok(pageOperators.includes(scoreText(0)));
@@ -66,6 +69,10 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
     const updated=await readAccount('customer');
     assert.equal(updated.scans.length,30);
     assert.deepEqual(measuredScans(updated.scans).map(row=>[row.id,row.score]),[['pending-30',42]]);
+    const updatedOperators=await readPdfOperators(updated);
+    assert.ok(updatedOperators.includes(scoreText(42)));
+    assert.ok(!updatedOperators.includes(scoreText(0)));
+    assert.ok(!updatedOperators.includes(scoreText(91)));
   }finally{
     await db.close();
   }
