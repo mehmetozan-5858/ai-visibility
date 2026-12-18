@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {PGlite} from '@electric-sql/pglite';
+import {measuredScans} from '../lib/dashboard-snapshot.js';
+
+const source=readFileSync(new URL('../lib/repository.js',import.meta.url),'utf8');
+const accountSource=source.split('export async function getClientAccount(clientId){')[1]
+  .split('export async function getPaymentByMerchantOid')[0];
+const getClientAccount=new Function('withDb',
+  'return async function getClientAccount(clientId){'+accountSource);
+
+test('customer report keeps one valid older scan beyond 30 pending scans',async()=>{
+  const db=new PGlite();
+  try{
+    await db.exec(`
+      CREATE TABLE clients (id text PRIMARY KEY,name text,domain text,plan text,
+        competitors jsonb,status text,created_at timestamptz);
+      CREATE TABLE scans (id text PRIMARY KEY,client_id text,status text,score integer,
+        results jsonb,created_at timestamptz,completed_at timestamptz);
+      CREATE TABLE client_activity (id text,client_id text,event_type text,title text,
+        detail text,metadata jsonb,created_at timestamptz);
+      CREATE TABLE work_items (id text,client_id text,title text,category text,
+        status text,detail text,source text,created_at timestamptz,updated_at timestamptz);
+      CREATE TABLE payments (id text,client_id text,reference_code text,method text,
+        status text,plan text,currency text,setup_amount integer,monthly_amount integer,
+        service_start_consent_at timestamptz,terms_version text,created_at timestamptz,
+        reported_at timestamptz,paid_at timestamptz);
+      INSERT INTO clients(id) VALUES ('customer'),('other');
+      INSERT INTO scans(id,client_id,status,score,created_at) VALUES
+        ('earlier','customer','completed',55,'2026-10-01'),
+        ('latest-valid','customer','completed',0,'2026-11-01'),
+        ('invalid','customer','completed',101,'2026-11-02'),
+        ('foreign','other','completed',91,'2026-12-18');
+    `);
+    for(let day=1;day<=30;day++){
+      await db.query('INSERT INTO scans(id,client_id,status,created_at) VALUES ($1,$2,$3,$4)',
+        ['pending-'+day,'customer','pending',`2026-12-${String(day).padStart(2,'0')}`]);
+    }
+    const readAccount=getClientAccount(callback=>callback(db));
+    const account=await readAccount('customer');
+    assert.equal(account.scans.filter(row=>row.status==='pending').length,30);
+    assert.deepEqual(measuredScans(account.scans).map(row=>[row.id,row.score]),[['latest-valid',0]]);
+    await db.exec(`UPDATE scans SET status='completed',score=42 WHERE id='pending-30'`);
+    const updated=await readAccount('customer');
+    assert.equal(updated.scans.length,30);
+    assert.deepEqual(measuredScans(updated.scans).map(row=>[row.id,row.score]),[['pending-30',42]]);
+  }finally{
+    await db.close();
+  }
+});
