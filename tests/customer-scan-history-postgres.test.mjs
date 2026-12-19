@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {PDFArray,PDFDocument,PDFRawStream,decodePDFRawStream} from 'pdf-lib';
 import {buildReportResponse} from '../lib/report-pdf.js';
@@ -12,6 +13,13 @@ const accountSource=source.split('export async function getClientAccount(clientI
 const getClientAccount=new Function('withDb',
   'return async function getClientAccount(clientId){'+accountSource);
 
+const scanMethods=['createScan','completeScan'].map(name=>{
+  const start=source.indexOf('export async function '+name+'(');
+  assert.ok(start>=0);
+  return source.slice(start,source.indexOf('\nexport async function ',start+1)).replace('export ','');
+}).join('\n');
+const useScanRepository=new Function('withDb','crypto',scanMethods+'\nreturn {createScan,completeScan}');
+
 test('customer report keeps one valid older scan beyond 30 pending scans',async()=>{
   const db=new PGlite();
   try{
@@ -19,7 +27,7 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
       CREATE TABLE clients (id text PRIMARY KEY,name text,domain text,plan text,
         competitors jsonb,status text,created_at timestamptz);
       CREATE TABLE scans (id text PRIMARY KEY,client_id text,status text,score integer,
-        results jsonb,created_at timestamptz,completed_at timestamptz);
+        results jsonb,queries jsonb,created_at timestamptz DEFAULT '2026-12-31T00:00:00Z',completed_at timestamptz);
       CREATE TABLE client_activity (id text,client_id text,event_type text,title text,
         detail text,metadata jsonb,created_at timestamptz);
       CREATE TABLE work_items (id text,client_id text,title text,category text,
@@ -65,10 +73,15 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
     assert.ok(pageOperators.includes(scoreText(0)));
     assert.ok(!pageOperators.includes(scoreText(91)));
 
-    await db.exec(`UPDATE scans SET status='completed',score=42 WHERE id='pending-30'`);
+    const {createScan,completeScan}=useScanRepository(callback=>callback(db),{randomUUID});
+    const queued=await createScan(account.client.id,['synthetic query']);
+    assert.equal(queued.status,'queued');
+    assert.equal(queued.persisted,true);
+    const completed=await completeScan(queued.id,{provider:'synthetic',score:42});
+    assert.equal(completed.clientId,account.client.id);
     const updated=await readAccount('customer');
     assert.equal(updated.scans.length,30);
-    assert.deepEqual(measuredScans(updated.scans).map(row=>[row.id,row.score]),[['pending-30',42]]);
+    assert.deepEqual(measuredScans(updated.scans).map(row=>[row.id,row.score]),[[queued.id,42]]);
     const updatedOperators=await readPdfOperators(updated);
     assert.ok(updatedOperators.includes(scoreText(42)));
     assert.ok(!updatedOperators.includes(scoreText(0)));
