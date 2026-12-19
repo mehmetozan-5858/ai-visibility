@@ -81,6 +81,9 @@ test('customer report keeps one valid older scan beyond 30 pending scans',async(
     assert.equal(completed.clientId,account.client.id);
     const updated=await readAccount('customer');
     assert.equal(updated.scans.length,30);
+    assert.equal(updated.activity[0].metadata.previousScanId,'latest-valid');
+    assert.equal(updated.activity[0].metadata.previousScore,0);
+    assert.equal(updated.activity[0].metadata.delta,42);
     assert.deepEqual(measuredScans(updated.scans).map(row=>[row.id,row.score]),[[queued.id,42]]);
     const updatedOperators=await readPdfOperators(updated);
     assert.ok(updatedOperators.includes(scoreText(42)));
