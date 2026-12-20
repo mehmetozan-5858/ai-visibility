@@ -13,6 +13,6 @@ This package uses only its customer's PostgreSQL database, HTTPS origin and appr
 ## Still required before commercial launch
 - Customer-approved repository/domain/hosting/database/storage ownership, actual photos, pricing and legal policies; approved image upload and deletion lifecycle.
 - Real merchant-owned checkout, verified payment callbacks, refunds, tax, shipping, inventory reservation expiry, buyer identity/address and commercial order management; no live checkout is implemented.
-- Native iOS/Android sources and builds, accessibility, device and security acceptance. JSON catalog is a foundation, not native mobile delivery.
+- Native iOS/Android catalog source is included in standalone/mobile. Real checkout, signed native binaries, accessibility, device and security acceptance still required. See mobile README.
 - Operational monitoring, hardened rate limits, account recovery, backup and restore drills, customer-controlled deployment and ownership revocation test.
 - Merchant-approved German legal notices and return/withdrawal, privacy, tax and shipping terms. Do not enable commercial publication.

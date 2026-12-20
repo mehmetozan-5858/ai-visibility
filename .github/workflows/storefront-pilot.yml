@@ -1,0 +1,52 @@
+name: Independent storefront pilot
+on:
+  push:
+    branches: [feature/storefront-pilot-zera]
+    paths:
+      - 'storefront/**'
+      - 'tests/storefront-*.test.mjs'
+      - '.github/workflows/storefront-pilot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  independent-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix storefront/standalone
+      - run: npm audit --omit=dev --audit-level=moderate --prefix storefront/standalone
+      - run: ln -s storefront/standalone/node_modules node_modules
+      - run: node --test tests/storefront-standalone.test.mjs tests/storefront-http-delivery.test.mjs storefront/standalone/smoke.test.mjs
+      - name: Verify fresh independent export
+        run: |
+          node storefront/standalone/export.mjs "$RUNNER_TEMP/independent-shop"
+          cd "$RUNNER_TEMP/independent-shop"
+          npm ci
+          npm test
+  mobile-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: storefront/standalone/mobile
+    env:
+      CUSTOMER_APP_NAME: Synthetic store
+      CUSTOMER_APP_ID: com.example.syntheticstore
+      EXPO_PUBLIC_STORE_ORIGIN: https://store.example
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm test
+      - run: node -e "require('@expo/fingerprint').createProjectHashAsync(process.cwd()).then(console.log).catch(e=>{console.error(e);process.exitCode=1})"
+      - run: npm run bundle:ios
+      - run: npm run bundle:android

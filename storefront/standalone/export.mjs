@@ -7,7 +7,7 @@ if(!process.argv[2]) throw Error('Usage: node export.mjs NEW_DIRECTORY');
 const out=resolve(process.argv[2]);
 const sourceBase=resolve(root,'..');
 // Fixed allowlist only. Never export secrets, customer data or builder code.
-const files=['catalog.cjs','inventory.cjs','images.cjs','standalone/auth.cjs','standalone/sessions.cjs','standalone/bootstrap-admin.cjs','standalone/orders.cjs','standalone/admin-render.cjs','standalone/render.cjs','standalone/server.cjs','standalone/smoke.test.mjs','standalone/migrations/001_store.sql','standalone/migrations/002_admin_orders.sql'];
+const files=['catalog.cjs','inventory.cjs','images.cjs','standalone/auth.cjs','standalone/sessions.cjs','standalone/bootstrap-admin.cjs','standalone/orders.cjs','standalone/admin-render.cjs','standalone/render.cjs','standalone/server.cjs','standalone/smoke.test.mjs','standalone/migrations/001_store.sql','standalone/migrations/002_admin_orders.sql',...['App.js','index.js','app.config.js','catalog.cjs','catalog.test.cjs','package.json','package-lock.json','README.md','.gitignore'].map(name=>'standalone/mobile/'+name)];
 await mkdir(out,{recursive:false});
 const hashes={};
 for(const name of files){
@@ -16,7 +16,7 @@ for(const name of files){
  await copyFile(resolve(sourceBase,name),dest);
  hashes[name]=createHash('sha256').update(await readFile(dest)).digest('hex');
 }
-for(const name of ['package.json','package-lock.json','README.md']){
+for(const name of ['package.json','package-lock.json','README.md','.gitignore']){
  await copyFile(resolve(root,name),resolve(out,name));
  hashes[name]=createHash('sha256').update(await readFile(resolve(out,name))).digest('hex');
 }

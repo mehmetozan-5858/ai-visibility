@@ -1,0 +1,14 @@
+node_modules/
+dist-ios/
+dist-android/
+.expo/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.sqlite
+*.db
