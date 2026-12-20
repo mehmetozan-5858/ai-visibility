@@ -44,12 +44,13 @@ function handler({db,origin,stripe,mailer=null,profile=null}){
  const rows=(await db.query('SELECT * FROM buyer_orders WHERE store_id=$1 ORDER BY created_at DESC LIMIT 100',[store.id])).rows;
  const details=new Map(await Promise.all(rows.map(async o=>[o.id,await order.linesFor(db,store.id,o.id)])));
  const cards=rows.map(o=>'<section><p>'+e(o.id)+' · '+e(details.get(o.id).map(l=>(en?l.title_en:l.title_de)+' × '+l.quantity).join(' / '))+' · '+e(Number(o.total_cents)/100)+' EUR · '+e(o.status)+' '+e(o.tracking||'')+'</p>'+
+ (o.status==='checkout_open'?form('/admin/buyer-action',hidden('id',o.id)+hidden('action','sync'),t('Check test payment status','Testzahlungsstatus prüfen')):'')+
  (o.status==='test_paid'?form('/admin/buyer-action',hidden('id',o.id)+hidden('action','ship')+'<label>'+t('Synthetic TEST tracking','Synthetische TEST-Sendungsnummer')+'<input name="tracking" required></label>',t('Record test shipment','Testversand erfassen')):'')+
  (['test_paid','refund_pending'].includes(o.status)?form('/admin/buyer-action',hidden('id',o.id)+hidden('action','refund'),t('Refund test payment','Testzahlung erstatten')):'')+'</section>').join('');
  reply(200,t('Buyer test orders','Käufer-Testbestellungen'),'<p>'+t('No real shipments or payments.','Keine echten Sendungen oder Zahlungen.')+'</p>'+cards);return true;
  }
  if(route==='/admin/buyer-action'&&req.method==='POST'){
- const result=v.action==='ship'?await order.ship(db,store.id,v.id,v.tracking):v.action==='refund'?await order.refund(db,store.id,v.id,stripe):null;
+ const result=v.action==='ship'?await order.ship(db,store.id,v.id,v.tracking):v.action==='refund'?await order.refund(db,store.id,v.id,stripe):v.action==='sync'?await order.reconcile(db,store.id,v.id,stripe):null;
  if(!result){err(409);return true;}
  jump('/admin/buyer-orders?lang='+lang);return true;
  }
@@ -90,6 +91,7 @@ function handler({db,origin,stripe,mailer=null,profile=null}){
  (mailer&&!buyer.email_verified_at?'<p>'+t('Verify your email before checkout.','Bestätigen Sie Ihre E-Mail vor dem Checkout.')+'</p>'+form('/buyer/resend-verification',hidden('email',buyer.email||''),t('Resend verification','Bestätigung erneut senden')):'');
 
  const list=rows.map(o=>'<section><p>'+e(en?o.title_en:o.title_de)+' · '+e(orderLines.get(o.id).map(l=>(en?l.title_en:l.title_de)+' · '+l.size+' × '+l.quantity).join(' / '))+' · '+e(currency.format(Number(o.total_cents)/100))+'</p><p>'+e(o.status)+' '+e(o.tracking||'')+'</p>'+
+ (o.status==='checkout_open'?form('/buyer/cancel',hidden('id',o.id),t('Cancel unpaid test order','Unbezahlte Testbestellung stornieren')):'')+
  (['reserved','checkout_open'].includes(o.status)?form('/buyer/resume',hidden('id',o.id),t('Continue test checkout','Testzahlung fortsetzen')):'')+'</section>').join('');
  reply(200,t('My test orders','Meine Testbestellungen'),'<p>'+t('A checkout return does not confirm payment.','Die Rückkehr vom Checkout bestätigt keine Zahlung.')+'</p>'+cartBody+list+form('/buyer/logout','',t('Sign out','Abmelden')));return true;
  }
@@ -107,6 +109,7 @@ function handler({db,origin,stripe,mailer=null,profile=null}){
  }
  if(!buyer){err(401);return true;}
  if(req.method==='POST'&&route==='/buyer/logout'){await auth.logout(db,store.id,req);res.setHeader('Set-Cookie',auth.sessionCookie());jump('/buyer?lang='+lang);return true;}
+ if(req.method==='POST'&&route==='/buyer/cancel'){await order.reconcile(db,store.id,v.id,stripe,{buyer:buyer.id,cancel:true});jump('/buyer?lang='+lang);return true;}
  if(req.method==='POST'&&route==='/buyer/cart'){await cart.setItem(db,store.id,buyer.id,v);jump('/buyer?lang='+lang);return true;}
  if(req.method==='POST'&&['/buyer/checkout','/buyer/cart-checkout','/buyer/resume'].includes(route)){
  if(mailer&&!buyer.email_verified_at){err(403);return true;}

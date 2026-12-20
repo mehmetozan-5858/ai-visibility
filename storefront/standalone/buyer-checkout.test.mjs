@@ -9,12 +9,19 @@ import {hashPassword} from './sessions.cjs';
 const origin='https://shop.example', secret='whsec_synthetic', password='synthetic-passphrase-only';
 test('buyer checkout, authenticated Stripe test contract, refund and expiry',async()=>{
  const db=await testDb(),pool=db;
- let server;const calls=[];
+ let server;const calls=[],sessions=new Map();
  const fetcher=async(url,options)=>{
- calls.push({url,options});const v=Object.fromEntries(options.body);
+ calls.push({url,options});
+ if(options.method==='GET'||url.endsWith('/expire')){
+ const id=url.split('/').at(url.endsWith('/expire')?-2:-1),s=sessions.get(id);
+ if(!s)return new Response('',{status:404});
+ if(url.endsWith('/expire')){if(s.status!=='open')return new Response('',{status:400});s.status='expired';}
+ return Response.json(s);
+ }
+ const v=Object.fromEntries(options.body);
  if(url.endsWith('/refunds'))return Response.json({id:'re_test_refund',livemode:false,amount:Number(v.amount),currency:'eur',payment_intent:v.payment_intent,status:'succeeded'});
  const id='cs_test_'+v.client_reference_id.replaceAll('-','');
- return Response.json({id,url:'https://checkout.stripe.com/c/pay/'+id,livemode:false,amount_total:Number(v['line_items[0][price_data][unit_amount]'])*Number(v['line_items[0][quantity]']),currency:'eur',client_reference_id:v.client_reference_id});
+ const s={object:'checkout.session',id,url:'https://checkout.stripe.com/c/pay/'+id,livemode:false,amount_total:Number(v['line_items[0][price_data][unit_amount]'])*Number(v['line_items[0][quantity]']),currency:'eur',client_reference_id:v.client_reference_id,metadata:{store_id:v['metadata[store_id]'],order_id:v.client_reference_id},status:'open',payment_status:'unpaid'};sessions.set(id,s);return Response.json(s);
  };
  const stripe=testStripe({key:'sk_test_synthetic',secret,origin,fetcher});
  assert.throws(()=>testStripe({key:'sk_live_fake',secret,origin,fetcher}));
@@ -65,9 +72,14 @@ test('buyer checkout, authenticated Stripe test contract, refund and expiry',asy
  assert.match(await(await get('/buyer',cookie)).text(),/test_refunded/);
  assert.equal((await post('/buyer/checkout',{...payload,requestId:randomUUID()},cookie)).status,303);
  o=(await db.query("SELECT * FROM buyer_orders WHERE status='checkout_open'")).rows[0];
+ assert.equal((await post('/buyer/cancel',{id:o.id},otherCookie)).status,400);
+ assert.equal((await post('/admin/buyer-action',{id:o.id,action:'sync'},owner)).status,303);
+ assert.equal((await post('/buyer/cancel',{id:o.id},cookie,'https://evil.example')).status,403);
+ assert.equal((await post('/buyer/cancel',{id:o.id},cookie)).status,303);
+ assert.equal((await post('/buyer/cancel',{id:o.id},cookie)).status,400);
  event=ev(o,'checkout.session.expired');
  assert.equal((await signed(event)).status,200);assert.equal((await signed(event)).status,200);
- assert.equal((await db.query('SELECT stock FROM storefront_variants')).rows[0].stock,2);
+ assert.equal((await db.query('SELECT stock FROM storefront_variants')).rows[0].stock,3);
  assert.equal((await post('/buyer/checkout',{...payload,requestId:randomUUID()},cookie)).status,303);
  o=(await db.query("SELECT * FROM buyer_orders WHERE status='checkout_open'")).rows[0];
  assert.equal((await signed(ev(o))).status,200);

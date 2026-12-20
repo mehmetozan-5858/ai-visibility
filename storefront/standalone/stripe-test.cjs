@@ -19,7 +19,15 @@ function testStripe({key,secret,origin,fetcher=fetch}){
  if(!response.ok)throw Error('Stripe test service unavailable');
  return response.json();
  }
+ async function sessionRequest(id,expire=false){
+ if(!/^cs_test_[a-zA-Z0-9_]+$/.test(id))throw Error('Invalid test session');
+ if(expire)return call('checkout/sessions/'+id+'/expire',{},'store-test-expire-'+id);
+ const r=await fetcher('https://api.stripe.com/v1/checkout/sessions/'+id,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(15000)});
+ if(!r.ok)throw Error('Stripe test session unavailable');return r.json();
+ }
  return {
+ retrieve:id=>sessionRequest(id),
+ expire:id=>sessionRequest(id,true),
  verify:(raw,signature)=>verifyEvent(raw,signature,secret),
  async create(o){
  const body={mode:'payment','payment_method_types[0]':'card',success_url:origin+'/buyer?checkout=returned',cancel_url:origin+'/buyer?checkout=cancelled',

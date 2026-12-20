@@ -57,26 +57,57 @@ async function continueCheckout(db,store,buyer,id,stripe){
  if(!updated)throw Error('Order not open');
  return updated.checkout_url;
 }
-async function webhook(tx,store,event){
- if(!['checkout.session.completed','checkout.session.expired','checkout.session.async_payment_succeeded'].includes(event.type))return 'ignored';
- const s=event.data?.object;
- if(!s||s.object!=='checkout.session'||s.livemode!==false||s.metadata?.store_id!==store||!uuid.test(s.metadata?.order_id)||s.client_reference_id!==s.metadata.order_id)throw Error('Event identity mismatch');
+async function matchSession(tx,store,s){
+ if(!s||s.object!=='checkout.session'||s.livemode!==false||!/^cs_test_[a-zA-Z0-9_]+$/.test(s.id)||s.metadata?.store_id!==store||!uuid.test(s.metadata?.order_id)||s.client_reference_id!==s.metadata.order_id)throw Error('Session identity mismatch');
  const order=(await tx.query('SELECT * FROM buyer_orders WHERE store_id=$1 AND id=$2 FOR UPDATE',[store,s.metadata.order_id])).rows[0];
- if(!order||order.stripe_session_id!==s.id||s.currency!=='eur'||s.amount_total!==Number(order.total_cents))throw Error('Event does not match order');
- if((await tx.query('SELECT event_id FROM buyer_payment_events WHERE event_id=$1',[event.id])).rows.length)return 'duplicate';
- if(event.type==='checkout.session.expired'){
- if(s.status!=='expired'||s.payment_status!=='unpaid')throw Error('Invalid expiry');
+ if(!order||order.stripe_session_id!==s.id||s.currency!=='eur'||s.amount_total!==Number(order.total_cents))throw Error('Session does not match order');
+ return order;
+}
+async function restoreStock(tx,store,orderId){
+ for(const l of await linesFor(tx,store,orderId)){
+ const r=await tx.query('UPDATE storefront_variants SET stock=stock+$4 WHERE client_id=$1 AND product_id=$2 AND size=$3 RETURNING product_id',[store,l.product_id,l.size,l.quantity]);
+ if(!r.rows.length)throw Error('Missing reserved variant');
+ }
+}
+async function applySession(tx,store,order,s){
+ if(s.status==='open'&&s.payment_status==='unpaid')return 'open';
+ if(s.status==='expired'&&s.payment_status==='unpaid'){
  if(order.status==='checkout_open'){
  await tx.query("UPDATE buyer_orders SET status='expired',checkout_url=NULL WHERE id=$1",[order.id]);
- for(const l of await linesFor(tx,store,order.id))await tx.query('UPDATE storefront_variants SET stock=stock+$4 WHERE client_id=$1 AND product_id=$2 AND size=$3',[store,l.product_id,l.size,l.quantity]);
+ await restoreStock(tx,store,order.id);
+ }else if(order.status!=='expired')throw Error('Unexpected expiry state');
+ return 'expired';
  }
- }else{
  if(s.payment_status!=='paid'||s.status!=='complete'||!/^pi_[a-zA-Z0-9_]+$/.test(s.payment_intent))throw Error('Payment not confirmed');
  if(order.status==='checkout_open')await tx.query("UPDATE buyer_orders SET status='test_paid',payment_intent=$2,checkout_url=NULL WHERE id=$1",[order.id,s.payment_intent]);
  else if(!['test_paid','test_shipped','refund_pending','test_refunded'].includes(order.status)||order.payment_intent!==s.payment_intent)throw Error('Unexpected payment state');
- }
+ return 'test_paid';
+}
+async function webhook(tx,store,event){
+ if(!['checkout.session.completed','checkout.session.expired','checkout.session.async_payment_succeeded'].includes(event.type))return 'ignored';
+ const s=event.data?.object;
+ const order=await matchSession(tx,store,s);
+ if((await tx.query('SELECT event_id FROM buyer_payment_events WHERE event_id=$1',[event.id])).rows.length)return 'duplicate';
+ if(event.type==='checkout.session.expired'?(s.status!=='expired'||s.payment_status!=='unpaid'):(s.status!=='complete'||s.payment_status!=='paid'))throw Error('Event status mismatch');
+ await applySession(tx,store,order,s);
  await tx.query('INSERT INTO buyer_payment_events(event_id,store_id,order_id) VALUES($1,$2,$3)',[event.id,store,order.id]);
  return 'accepted';
+}
+async function reconcile(db,store,id,stripe,{buyer=null,cancel=false}={}){
+ if(!uuid.test(id)||cancel&&!buyer)throw Error('Invalid reconciliation');
+ const o=(await db.query("SELECT * FROM buyer_orders WHERE store_id=$1 AND id=$2 AND status='checkout_open' AND ($3::uuid IS NULL OR buyer_id=$3)",[store,id,buyer])).rows[0];
+ if(!o)throw Error('Open order unavailable');
+ // Cancellation is confirmed by the provider, never inferred from the browser return.
+ const s=await (cancel?stripe.expire(o.stripe_session_id):stripe.retrieve(o.stripe_session_id));
+ if(s?.id!==o.stripe_session_id||cancel&&(s.status!=='expired'||s.payment_status!=='unpaid'))throw Error('Provider state mismatch');
+ return transaction(db,async tx=>applySession(tx,store,await matchSession(tx,store,s),s));
+}
+async function reconcileBatch(db,store,stripe,limit=50){
+ if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('Invalid batch size');
+ const rows=(await db.query("SELECT id FROM buyer_orders WHERE store_id=$1 AND status='checkout_open' ORDER BY created_at,id LIMIT $2",[store,limit])).rows;
+ const counts={checked:0,open:0,expired:0,test_paid:0,failed:0};
+ for(const o of rows){counts.checked++;try{counts[await reconcile(db,store,o.id,stripe)]++;}catch{counts.failed++;}}
+ return counts;
 }
 async function ship(db,store,id,tracking){
  if(!uuid.test(id)||typeof tracking!=='string'||!/^TEST-[A-Z0-9-]{3,60}$/.test(tracking))throw Error('Synthetic tracking required');
@@ -88,6 +119,11 @@ async function refund(db,store,id,stripe){
  if(!o||Date.now()-new Date(o.refund_started_at).getTime()>23*60*60*1000)throw Error('Refund requires reconciliation');
  // Provider idempotency key prevents duplicate test refunds on retry.
  const refundId=await stripe.refund(o);
- return (await db.query("UPDATE buyer_orders SET status='test_refunded',refund_id=$3 WHERE store_id=$1 AND id=$2 AND status='refund_pending' RETURNING id",[store,id,refundId])).rows[0]??null;
+ return transaction(db,async tx=>{
+ const result=(await tx.query("UPDATE buyer_orders SET status='test_refunded',refund_id=$3 WHERE store_id=$1 AND id=$2 AND status='refund_pending' RETURNING id",[store,id,refundId])).rows[0];
+ if(result)await restoreStock(tx,store,id);
+ return result??null;
+ });
+
 }
-module.exports={checkout,continueCheckout,webhook,ship,refund,linesFor};
+module.exports={checkout,continueCheckout,webhook,ship,refund,linesFor,reconcile,reconcileBatch};
