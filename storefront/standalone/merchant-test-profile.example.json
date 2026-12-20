@@ -1,0 +1,25 @@
+{
+  "mode": "synthetic-test",
+  "country": "DE",
+  "shippingCents": 499,
+  "de": {
+    "merchant": "Synthetischer Testhändler",
+    "contact": "Nur Test; keine echten Kontaktdaten",
+    "legalNotice": "Nur Test; kein rechtlich freigegebenes Impressum",
+    "privacy": "Nur synthetische Testdaten verwenden",
+    "terms": "Keine echten Verträge oder Zahlungen",
+    "returns": "Nur Test-Rückerstattung",
+    "shipping": "Synthetischer Versand nach Deutschland; kein Paketversand",
+    "tax": "Keine rechtlich freigegebene Steuerberechnung; nur Testpreise"
+  },
+  "en": {
+    "merchant": "Synthetic test merchant",
+    "contact": "Test only; no actual contact details",
+    "legalNotice": "Test only; not an approved legal notice",
+    "privacy": "Use synthetic test data only",
+    "terms": "No real contracts or payments",
+    "returns": "Test refunds only",
+    "shipping": "Synthetic shipping to Germany; no physical dispatch",
+    "tax": "No approved tax calculation; synthetic prices only"
+  }
+}

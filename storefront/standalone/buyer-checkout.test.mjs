@@ -20,7 +20,7 @@ test('buyer checkout, authenticated Stripe test contract, refund and expiry',asy
  assert.throws(()=>testStripe({key:'sk_live_fake',secret,origin,fetcher}));
  assert.throws(()=>createServer({db:pool,slug:'test',origin,stripeTest:stripe}));
  try{
- for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
  const store=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic','test') RETURNING id")).rows[0].id;
  const product=(await db.query("INSERT INTO storefront_products(client_id,title_de,title_en,price_cents,published) VALUES($1,'Jacke','Jacket',1234,true) RETURNING id",[store])).rows[0].id;
  await db.query("INSERT INTO storefront_variants VALUES($1,$2,'M',3)",[store,product]);

@@ -76,7 +76,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --prefix storefront/standalone
-      - run: node --test storefront/standalone/buyer-checkout.test.mjs storefront/standalone/backup.test.mjs storefront/standalone/bootstrap-store.test.mjs
+      - run: node --test storefront/standalone/buyer-checkout.test.mjs storefront/standalone/backup.test.mjs storefront/standalone/bootstrap-store.test.mjs storefront/standalone/cart-identity.test.mjs
   exported-container:
     runs-on: ubuntu-latest
     timeout-minutes: 12

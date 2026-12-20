@@ -1,0 +1,87 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {testDb} from './test-db.mjs';
+import {readFile} from 'node:fs/promises';
+import {createHmac,randomUUID} from 'node:crypto';
+import {createServer} from './server.cjs';
+import {testStripe} from './stripe-test.cjs';
+import {testMailer} from './buyer-identity.cjs';
+import {validateProfile,fields} from './merchant-profile.cjs';
+const origin='https://shop.example',secret='whsec_synthetic',password='synthetic-password-first',newPassword='synthetic-password-second';
+test('verified buyer, multi-item cart, atomic stock and password recovery',async()=>{
+ const db=await testDb();const messages=[],calls=[];
+ let server;
+ const synthetic=Object.fromEntries(fields.map(k=>[k,'Synthetic test '+k+' <script>']));
+ const profile=validateProfile({mode:'synthetic-test',country:'DE',shippingCents:499,de:synthetic,en:synthetic});
+ assert.throws(()=>validateProfile({mode:'commercial',country:'DE',shippingCents:499,de:synthetic,en:synthetic}));
+ const mailer=testMailer({host:'smtp.example',port:587,user:'synthetic',password:'synthetic',from:'shop@example.com',allowed:['buyer@example.com','other@example.com'],transportFactory:cfg=>{
+ assert.equal(cfg.requireTLS,true);assert.equal(cfg.tls.rejectUnauthorized,true);
+ return {sendMail:async msg=>{messages.push(msg);return {accepted:[msg.to]};}};
+ }});
+ const stripe=testStripe({key:'sk_test_mock',secret,origin,fetcher:async(url,opt)=>{
+ const body=Object.fromEntries(opt.body);calls.push(body);
+ if(url.endsWith('/refunds'))return Response.json({id:'re_test_cartrefund',livemode:false,amount:Number(body.amount),currency:'eur',payment_intent:body.payment_intent,status:'succeeded'});
+ let total=0;for(let i=0;body['line_items['+i+'][quantity]'];i++)total+=Number(body['line_items['+i+'][quantity]'])*Number(body['line_items['+i+'][price_data][unit_amount]']);
+ total+=Number(body['shipping_options[0][shipping_rate_data][fixed_amount][amount]']||0);
+ const id='cs_test_'+body.client_reference_id.replaceAll('-','');
+ return Response.json({id,url:'https://checkout.stripe.com/c/pay/'+id,livemode:false,amount_total:total,currency:'eur',client_reference_id:body.client_reference_id});
+ }});
+ try{
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ const store=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic','test') RETURNING id")).rows[0].id;
+ const otherStore=(await db.query("INSERT INTO stores(name,slug) VALUES('Other store','other') RETURNING id")).rows[0].id;
+ async function product(title,price,storeId=store){const id=(await db.query('INSERT INTO storefront_products(client_id,title_de,title_en,price_cents,published) VALUES($1,$2,$2,$3,true) RETURNING id',[storeId,title,price])).rows[0].id;await db.query("INSERT INTO storefront_variants VALUES($1,$2,'M',3)",[storeId,id]);await db.query("INSERT INTO storefront_images(client_id,product_id,image_url,approved) VALUES($1,$2,'https://images.example/a.jpg',true)",[storeId,id]);return id;}
+ const p=await product('Jacke',1000),q=await product('Hose',2000),other=await product('Other',500,otherStore);
+ server=createServer({db,slug:'test',origin,sandbox:true,stripeTest:stripe,mailer,profile});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+server.address().port;
+ const detail=await(await fetch(base+'/?product='+p)).text();assert.match(detail,/Jacke/);assert.doesNotMatch(detail,/Hose/);assert.equal((await fetch(base+'/?product='+other)).status,404);
+ const post=(path,data,cookie='',from=origin)=>fetch(base+path,{method:'POST',redirect:'manual',headers:{origin:from,cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
+ const get=(path,cookie='')=>fetch(base+path,{headers:{cookie},redirect:'manual'});
+ const getToken=()=>messages.at(-1).text.match(/token=([a-f0-9]{64})/)[1];
+ assert.equal((await post('/buyer/register',{username:'blocked',password,email:'not-approved@example.com'})).status,400);
+ const b=await post('/buyer/register',{username:'buyer',password,email:'Buyer@example.com'});
+ assert.equal(b.status,303);const cookie=b.headers.get('set-cookie').split(';')[0];
+ assert.equal(messages.length,1);
+ const token=getToken();assert.equal((await db.query('SELECT token_hash FROM buyer_identity_tokens')).rows[0].token_hash===token,false);
+ assert.equal((await post('/buyer/cart',{productId:p,size:'M',quantity:'2'},cookie)).status,303);
+ assert.equal((await post('/buyer/cart',{productId:q,size:'M',quantity:'1'},cookie)).status,303);
+ assert.equal((await post('/buyer/cart',{productId:other,size:'M',quantity:'1'},cookie)).status,400);
+ assert.equal((await post('/buyer/cart-checkout',{requestId:randomUUID()},cookie)).status,403);
+ assert.equal((await get('/buyer/verify?token='+token)).status,200);
+ assert.equal((await post('/buyer/verify',{token},'', 'https://evil.example')).status,403);
+ assert.equal((await post('/buyer/verify',{token})).status,303);
+ assert.equal((await post('/buyer/verify',{token})).status,400);
+ assert.match(await(await get('/buyer?lang=en',cookie)).text(),/Cart/);
+ const policyHtml=await(await get('/policies?lang=en')).text();assert.match(policyHtml,/Synthetic test merchant &lt;script&gt;/);assert.doesNotMatch(policyHtml,/Synthetic test merchant <script>/);
+ const consent={policyVersion:profile.version,acceptPolicy:'yes'};
+ assert.equal((await post('/buyer/cart-checkout',{requestId:randomUUID()},cookie)).status,400);
+ assert.equal((await post('/buyer/cart-checkout',{requestId:randomUUID(),...consent,policyVersion:'stale'},cookie)).status,400);
+ // Change stock after the cart was created: every reservation must roll back.
+ await db.query("UPDATE storefront_variants SET stock=0 WHERE client_id=$1 AND product_id=$2",[store,q]);
+ assert.equal((await post('/buyer/cart-checkout',{requestId:randomUUID(),...consent},cookie)).status,400);
+ assert.equal((await db.query('SELECT stock FROM storefront_variants WHERE client_id=$1 AND product_id=$2',[store,p])).rows[0].stock,3);
+ assert.equal(calls.length,0);
+ await db.query("UPDATE storefront_variants SET stock=3 WHERE client_id=$1 AND product_id=$2",[store,q]);
+ const requestId=randomUUID();
+ const checkout=await post('/buyer/cart-checkout',{requestId,total_cents:'1',...consent},cookie);
+ assert.equal(checkout.status,303);assert.equal(calls.length,1);
+ assert.ok(calls[0]['line_items[1][price_data][unit_amount]']);
+ const o=(await db.query('SELECT * FROM buyer_orders')).rows[0];assert.equal(Number(o.total_cents),4499);assert.equal(o.shipping_cents,499);assert.equal(o.policy_version,profile.version);assert.equal(JSON.parse((await db.query('SELECT profile_json FROM buyer_policy_snapshots')).rows[0].profile_json).version,profile.version);assert.equal(calls[0]['shipping_address_collection[allowed_countries][0]'],'DE');
+ assert.equal((await db.query('SELECT count(*)::int n FROM buyer_order_lines')).rows[0].n,2);
+ assert.equal((await db.query('SELECT count(*)::int n FROM buyer_cart_items')).rows[0].n,0);
+ assert.equal((await post('/buyer/cart-checkout',{requestId,...consent},cookie)).status,303);assert.equal(calls.length,1);
+ const event={id:'evt_expirecart',livemode:false,type:'checkout.session.expired',data:{object:{object:'checkout.session',livemode:false,id:o.stripe_session_id,client_reference_id:o.id,metadata:{order_id:o.id,store_id:store},amount_total:4499,currency:'eur',status:'expired',payment_status:'unpaid'}}};
+ const raw=JSON.stringify(event),now=Math.floor(Date.now()/1000),sig=createHmac('sha256',secret).update(now+'.'+raw).digest('hex');
+ assert.equal((await fetch(base+'/webhooks/stripe-test',{method:'POST',headers:{'content-type':'application/json','stripe-signature':'t='+now+',v1='+sig},body:raw})).status,200);
+ assert.deepEqual((await db.query('SELECT stock FROM storefront_variants WHERE client_id=$1 ORDER BY stock',[store])).rows,[{stock:3},{stock:3}]);
+ assert.equal((await post('/buyer/request-reset',{email:'other@example.com'})).status,200);assert.equal(messages.length,1);
+ assert.equal((await post('/buyer/request-reset',{email:'buyer@example.com'})).status,200);assert.equal(messages.length,2);
+ const rt=getToken();
+ assert.equal((await post('/buyer/reset',{token:rt,password:newPassword})).status,303);
+ assert.equal((await post('/buyer/reset',{token:rt,password})).status,400);
+ assert.equal((await post('/buyer/cart',{productId:p,size:'M',quantity:'1'},cookie)).status,401);
+ assert.equal((await post('/buyer/login',{username:'buyer',password})).status,401);
+ assert.equal((await post('/buyer/login',{username:'buyer',password:newPassword})).status,303);
+ }finally{if(server)await new Promise(r=>server.close(r));await db.close();}
+});

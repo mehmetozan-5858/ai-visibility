@@ -22,20 +22,31 @@ function testStripe({key,secret,origin,fetcher=fetch}){
  return {
  verify:(raw,signature)=>verifyEvent(raw,signature,secret),
  async create(o){
- const s=await call('checkout/sessions',{
- mode:'payment','payment_method_types[0]':'card',success_url:origin+'/buyer?checkout=returned',cancel_url:origin+'/buyer?checkout=cancelled',
- client_reference_id:o.id,'metadata[order_id]':o.id,'metadata[store_id]':o.store_id,
- 'line_items[0][price_data][currency]':'eur','line_items[0][price_data][product_data][name]':o.title_de+' / '+o.size,
- 'line_items[0][price_data][unit_amount]':String(o.unit_price_cents),'line_items[0][quantity]':String(o.quantity)
- },'store-test-'+o.id);
+ const body={mode:'payment','payment_method_types[0]':'card',success_url:origin+'/buyer?checkout=returned',cancel_url:origin+'/buyer?checkout=cancelled',
+ client_reference_id:o.id,'metadata[order_id]':o.id,'metadata[store_id]':o.store_id};
+ for(const [i,l] of o.lines.entries()){
+ const base='line_items['+i+']';
+ body[base+'[price_data][currency]']='eur';
+ body[base+'[price_data][product_data][name]']=l.title_de+' / '+l.size;
+ body[base+'[price_data][unit_amount]']=String(l.unit_price_cents);
+ body[base+'[quantity]']=String(l.quantity);
+ }
+ if(o.shipping_country){
+ body['shipping_address_collection[allowed_countries][0]']=o.shipping_country;
+ body['shipping_options[0][shipping_rate_data][type]']='fixed_amount';
+ body['shipping_options[0][shipping_rate_data][fixed_amount][currency]']='eur';
+ body['shipping_options[0][shipping_rate_data][fixed_amount][amount]']=String(o.shipping_cents);
+ body['shipping_options[0][shipping_rate_data][display_name]']='Test shipping';
+ }
+ const s=await call('checkout/sessions',body,'store-test-'+o.id);
  const url=new URL(s.url);
- if(s.livemode!==false||!/^cs_test_[a-zA-Z0-9_]+$/.test(s.id)||url.origin!=='https://checkout.stripe.com'||url.username||url.password||s.amount_total!==o.unit_price_cents*o.quantity||s.currency!=='eur'||s.client_reference_id!==o.id)throw Error('Unexpected Stripe response');
+ if(s.livemode!==false||!/^cs_test_[a-zA-Z0-9_]+$/.test(s.id)||url.origin!=='https://checkout.stripe.com'||url.username||url.password||s.amount_total!==Number(o.total_cents)||s.currency!=='eur'||s.client_reference_id!==o.id)throw Error('Unexpected Stripe response');
  return {id:s.id,url:url.href};
  },
  async refund(o){
  if(!/^pi_[a-zA-Z0-9_]+$/.test(o.payment_intent))throw Error('Missing payment intent');
- const r=await call('refunds',{payment_intent:o.payment_intent,amount:String(o.unit_price_cents*o.quantity)},'store-test-refund-'+o.id);
- if(r.livemode!==false||!/^re_[a-zA-Z0-9_]+$/.test(r.id)||r.amount!==o.unit_price_cents*o.quantity||r.currency!=='eur'||r.payment_intent!==o.payment_intent||r.status!=='succeeded')throw Error('Refund not confirmed');
+ const r=await call('refunds',{payment_intent:o.payment_intent,amount:String(Number(o.total_cents))},'store-test-refund-'+o.id);
+ if(r.livemode!==false||!/^re_[a-zA-Z0-9_]+$/.test(r.id)||r.amount!==Number(o.total_cents)||r.currency!=='eur'||r.payment_intent!==o.payment_intent||r.status!=='succeeded')throw Error('Refund not confirmed');
  return r.id;
  }
  };

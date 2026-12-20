@@ -1,27 +1,47 @@
 'use strict';
 const {transaction}=require('./orders.cjs');
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-async function reserve(tx,store,buyer,v){
- const quantity=Number(v.quantity);
- if(!uuid.test(v.requestId)||!uuid.test(v.productId)||typeof v.size!=='string'||v.size.length>40||!Number.isInteger(quantity)||quantity<1||quantity>10)throw Error('Invalid order');
+async function reserve(tx,store,buyer,v,fromCart=false,profile=null){
+ if(!uuid.test(v.requestId))throw Error('Invalid order key');
+ if(profile&&(!fromCart||v.policyVersion!==profile.version||v.acceptPolicy!=='yes'))throw Error('Current checkout policy confirmation required');
  await tx.query('SELECT id FROM stores WHERE id=$1 FOR UPDATE',[store]);
  const existing=(await tx.query('SELECT * FROM buyer_orders WHERE store_id=$1 AND buyer_id=$2 AND request_id=$3',[store,buyer,v.requestId])).rows[0];
  if(existing){
- if(existing.product_id!==v.productId||existing.size!==v.size||existing.quantity!==quantity)throw Error('Key conflict');
+ if(existing.cart_checkout!==fromCart||(!fromCart&&(existing.product_id!==v.productId||existing.size!==v.size||existing.quantity!==Number(v.quantity))))throw Error('Key conflict');
  return existing;
  }
+ const items=fromCart?(await tx.query('SELECT product_id,size,quantity FROM buyer_cart_items WHERE store_id=$1 AND buyer_id=$2 ORDER BY product_id,size',[store,buyer])).rows:[{product_id:v.productId,size:v.size,quantity:Number(v.quantity)}];
+ if(!items.length||items.length>20)throw Error('Cart empty or too large');
+ const lines=[];let total=0;
+ for(const i of items){
+ if(!uuid.test(i.product_id)||typeof i.size!=='string'||i.size.length>40||!Number.isInteger(i.quantity)||i.quantity<1||i.quantity>10)throw Error('Invalid order');
  const p=(await tx.query(`UPDATE storefront_variants v SET stock=v.stock-$4 FROM storefront_products p
  WHERE v.client_id=$1 AND v.product_id=$2 AND v.size=$3 AND v.stock >= $4
  AND p.client_id=v.client_id AND p.id=v.product_id AND p.published AND p.price_cents>0
  AND EXISTS(SELECT 1 FROM storefront_images i WHERE i.client_id=p.client_id AND i.product_id=p.id AND i.approved)
- RETURNING p.title_de,p.title_en,p.price_cents`,[store,v.productId,v.size,quantity])).rows[0];
- if(!p)throw Error('Unavailable');
- return (await tx.query("INSERT INTO buyer_orders(store_id,buyer_id,request_id,product_id,size,quantity,unit_price_cents,title_de,title_en,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved') RETURNING *",[store,buyer,v.requestId,v.productId,v.size,quantity,p.price_cents,p.title_de,p.title_en])).rows[0];
+ RETURNING p.title_de,p.title_en,p.price_cents`,[store,i.product_id,i.size,i.quantity])).rows[0];
+ if(!p)throw Error('Unavailable');total+=p.price_cents*i.quantity;
+ if(total>2147483647)throw Error('Order total too large');
+ lines.push({...i,title_de:p.title_de,title_en:p.title_en,unit_price_cents:p.price_cents});
+ }
+ if(profile){
+ const snapshot=JSON.stringify(profile);
+ await tx.query('INSERT INTO buyer_policy_snapshots(store_id,version,profile_json) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[store,profile.version,snapshot]);
+ const saved=(await tx.query('SELECT profile_json FROM buyer_policy_snapshots WHERE store_id=$1 AND version=$2',[store,profile.version])).rows[0];
+ if(saved?.profile_json!==snapshot)throw Error('Policy snapshot mismatch');
+ }
+ const first=lines[0];
+ const shipping=profile?.shippingCents||0;total+=shipping;if(total>2147483647)throw Error("Order total too large");
+ const o=(await tx.query("INSERT INTO buyer_orders(store_id,buyer_id,request_id,product_id,size,quantity,unit_price_cents,title_de,title_en,status,total_cents,cart_checkout,shipping_cents,policy_version,shipping_country) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'reserved',$10,$11,$12,$13,$14) RETURNING *",[store,buyer,v.requestId,first.product_id,first.size,first.quantity,first.unit_price_cents,first.title_de,first.title_en,total,fromCart,shipping,profile?.version??null,profile?.country??null])).rows[0];
+ for(const l of lines)await tx.query('INSERT INTO buyer_order_lines VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[store,o.id,l.product_id,l.size,l.quantity,l.unit_price_cents,l.title_de,l.title_en]);
+ if(fromCart)await tx.query('DELETE FROM buyer_cart_items WHERE store_id=$1 AND buyer_id=$2',[store,buyer]);
+ return o;
 }
-async function checkout(db,store,buyer,v,stripe){
- const o=await transaction(db,tx=>reserve(tx,store,buyer,v));
+async function checkout(db,store,buyer,v,stripe,fromCart=false,profile=null){
+ const o=await transaction(db,tx=>reserve(tx,store,buyer,v,fromCart,profile));
  return continueCheckout(db,store,buyer,o.id,stripe);
 }
+async function linesFor(db,store,id){return (await db.query('SELECT * FROM buyer_order_lines WHERE store_id=$1 AND order_id=$2 ORDER BY product_id,size',[store,id])).rows;}
 async function continueCheckout(db,store,buyer,id,stripe){
  if(!uuid.test(id))throw Error('Invalid order');
  const o=(await db.query('SELECT * FROM buyer_orders WHERE store_id=$1 AND buyer_id=$2 AND id=$3',[store,buyer,id])).rows[0];
@@ -30,7 +50,9 @@ async function continueCheckout(db,store,buyer,id,stripe){
  if(o.status!=='reserved')throw Error('Order is not open');
  // Do not issue a new charge after the provider idempotency window. Reconcile manually.
  if(Date.now()-new Date(o.created_at).getTime()>23*60*60*1000)throw Error('Reservation requires reconciliation');
- const s=await stripe.create(o);
+ const lines=await linesFor(db,store,o.id);
+ if(!lines.length||lines.reduce((sum,l)=>sum+l.unit_price_cents*l.quantity,0)+o.shipping_cents!==Number(o.total_cents))throw Error("Invalid order snapshot");
+ const s=await stripe.create({...o,lines});
  const updated=(await db.query("UPDATE buyer_orders SET stripe_session_id=$4,checkout_url=$5,status='checkout_open' WHERE store_id=$1 AND buyer_id=$2 AND id=$3 AND (status='reserved' OR (status='checkout_open' AND stripe_session_id=$4)) RETURNING checkout_url",[store,buyer,id,s.id,s.url])).rows[0];
  if(!updated)throw Error('Order not open');
  return updated.checkout_url;
@@ -40,13 +62,13 @@ async function webhook(tx,store,event){
  const s=event.data?.object;
  if(!s||s.object!=='checkout.session'||s.livemode!==false||s.metadata?.store_id!==store||!uuid.test(s.metadata?.order_id)||s.client_reference_id!==s.metadata.order_id)throw Error('Event identity mismatch');
  const order=(await tx.query('SELECT * FROM buyer_orders WHERE store_id=$1 AND id=$2 FOR UPDATE',[store,s.metadata.order_id])).rows[0];
- if(!order||order.stripe_session_id!==s.id||s.currency!=='eur'||s.amount_total!==order.unit_price_cents*order.quantity)throw Error('Event does not match order');
+ if(!order||order.stripe_session_id!==s.id||s.currency!=='eur'||s.amount_total!==Number(order.total_cents))throw Error('Event does not match order');
  if((await tx.query('SELECT event_id FROM buyer_payment_events WHERE event_id=$1',[event.id])).rows.length)return 'duplicate';
  if(event.type==='checkout.session.expired'){
  if(s.status!=='expired'||s.payment_status!=='unpaid')throw Error('Invalid expiry');
  if(order.status==='checkout_open'){
  await tx.query("UPDATE buyer_orders SET status='expired',checkout_url=NULL WHERE id=$1",[order.id]);
- await tx.query('UPDATE storefront_variants SET stock=stock+$4 WHERE client_id=$1 AND product_id=$2 AND size=$3',[store,order.product_id,order.size,order.quantity]);
+ for(const l of await linesFor(tx,store,order.id))await tx.query('UPDATE storefront_variants SET stock=stock+$4 WHERE client_id=$1 AND product_id=$2 AND size=$3',[store,l.product_id,l.size,l.quantity]);
  }
  }else{
  if(s.payment_status!=='paid'||s.status!=='complete'||!/^pi_[a-zA-Z0-9_]+$/.test(s.payment_intent))throw Error('Payment not confirmed');
@@ -68,4 +90,4 @@ async function refund(db,store,id,stripe){
  const refundId=await stripe.refund(o);
  return (await db.query("UPDATE buyer_orders SET status='test_refunded',refund_id=$3 WHERE store_id=$1 AND id=$2 AND status='refund_pending' RETURNING id",[store,id,refundId])).rows[0]??null;
 }
-module.exports={checkout,continueCheckout,webhook,ship,refund};
+module.exports={checkout,continueCheckout,webhook,ship,refund,linesFor};
