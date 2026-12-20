@@ -12,3 +12,9 @@ Use approved product images and real customer-confirmed pricing, inventory and l
 Require independent fresh installation, migration, admin login, product/image/stock CRUD, public catalog, checkout sandbox, backup/restore, mobile builds, accessibility and security tests. Verify that revoking builder access does not interrupt service.
 For Germany, obtain merchant-approved Impressum, privacy, withdrawal/returns, tax and shipping terms before commerce launch.
 Provide source, data export, operational documentation and credential rotation checklist. Maintenance and visibility services are optional and never required for runtime.
+
+
+## Pilot increment (2026-12-20)
+The standalone source exporter now includes its runnable web server, admin UI, separate customer-owned admin bootstrap, sessions, isolated migrations, locked dependencies, smoke test and SHA-256 source inventory. It refuses to overwrite the destination. No builder runtime configuration or customer data are copied.
+German/English public web and admin screens support catalog management, approved HTTPS image references (not upload/storage management), stock and sandbox orders with transactional stock decrement, duplicate-request protection, simulated payment/shipping and unpaid cancellation. Real checkout is disabled by design. No native mobile binaries, merchant integration, carrier integration, customer data or commercial publication are claimed.
+Local verification: 4 passing tests across storefront standalone lifecycle, HTTP journey, export manifest/overwrite and independent smoke; separately exported fresh directory installed with npm ci and passed the standalone smoke test. These use PGlite and synthetic data; no real PostgreSQL server, customer account or device acceptance has been performed.

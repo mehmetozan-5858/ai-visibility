@@ -10,6 +10,9 @@ function images(db,session,allowedOrigins) {
  if(typeof altDe!=='string'||typeof altEn!=='string'||altDe.length>500||altEn.length>500) throw Error('Invalid alt text');
  return (await db.query('INSERT INTO storefront_images(client_id,product_id,image_url,alt_de,alt_en) SELECT client_id,id,$3,$4,$5 FROM storefront_products WHERE client_id=$1 AND id=$2 RETURNING *',[clientId,productId,u.href,altDe,altEn])).rows[0]??null;
  },
+ async remove(imageId) {
+ return (await db.query('DELETE FROM storefront_images WHERE client_id=$1 AND id=$2 RETURNING id',[clientId,imageId])).rows[0]??null;
+ },
  async approve(imageId) {
  return (await db.query('UPDATE storefront_images SET approved=true WHERE client_id=$1 AND id=$2 RETURNING id',[clientId,imageId])).rows[0]??null;
  }
@@ -25,3 +28,4 @@ async function publicCatalog(db,verifiedStoreClientId) {
  ORDER BY p.created_at DESC,p.id`,[verifiedStoreClientId])).rows;
 }
 module.exports={images,publicCatalog};
+

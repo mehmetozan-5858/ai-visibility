@@ -1,22 +1,93 @@
 'use strict';
 const http=require('node:http');
-const {Pool}=require('pg');
-const {publicCatalog}=require('./images.cjs');
+const {publicCatalog,images}=require('../images.cjs');
+const {catalog}=require('../catalog.cjs');
+const {inventory}=require('../inventory.cjs');
 const {renderStore}=require('./render.cjs');
-if(!process.env.DATABASE_URL||!process.env.STORE_SLUG) throw Error('Customer DATABASE_URL and STORE_SLUG required');
-const db=new Pool({connectionString:process.env.DATABASE_URL});
-const server=http.createServer(async(req,res)=>{
- res.setHeader('Content-Security-Policy',"default-src 'none'; img-src https:; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+const {loginPage,adminPage,page}=require('./admin-render.cjs');
+const auth=require('./sessions.cjs');
+const orders=require('./orders.cjs');
+function createServer({db,slug,origin,allowedOrigins=[],sandbox=false}){
+ const canonical=new URL(origin);
+ if(canonical.protocol!=='https:'||canonical.origin!==origin||canonical.username||canonical.password)throw Error('Require canonical customer HTTPS origin');
+ if(!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug))throw Error('Invalid customer store slug');
+ if(allowedOrigins.some(s=>{const u=new URL(s);return u.origin!==s||u.protocol!=='https:';}))throw Error('Invalid storage origins');
+ // Bounded global login attempt window; production ingress rate limiting remains required.
+ let attempts=0,windowStart=Date.now();
+ return http.createServer(async(req,res)=>{
+ res.setHeader('Content-Security-Policy',"default-src 'none'; img-src https:; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
  res.setHeader('X-Content-Type-Options','nosniff');
+ res.setHeader('Referrer-Policy','no-referrer');
  res.setHeader('Cache-Control','no-store');
+ res.setHeader('Strict-Transport-Security','max-age=31536000');
+ const respond=(status,body,type='text/html; charset=utf-8')=>{res.writeHead(status,{'Content-Type':type});res.end(body);};
  try{
- const url=new URL(req.url,'http://localhost');
- if(req.method!=='GET'||url.pathname!=='/'){res.writeHead(404);return res.end('Not found');}
- const store=(await db.query('SELECT id,name FROM stores WHERE slug=$1',[process.env.STORE_SLUG])).rows[0];
- if(!store){res.writeHead(503);return res.end('Store not configured');}
- const products=await publicCatalog(db,store.id);
- res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
- res.end(renderStore({name:store.name,products,language:url.searchParams.get('lang')==='en'?'en':'de'}));
- }catch{res.writeHead(503);res.end('Store temporarily unavailable');}
-});
-server.listen(Number(process.env.PORT||3000));
+ const url=new URL(req.url,'http://localhost'), lang=url.searchParams.get('lang')==='en'?'en':'de';
+ const en=lang==='en', t=(a,b)=>en?a:b;
+ const redirect=()=>{res.writeHead(303,{Location:'/admin?lang='+lang});res.end();};
+ const error=(status)=>respond(status,page(t('Request unsuccessful','Anfrage fehlgeschlagen'),'<p>'+t('Please check your input or sign in.','Bitte prüfen Sie Ihre Eingaben oder melden Sie sich an.')+'</p>',lang));
+ if(req.method==='POST'&&(req.headers.origin!==origin||!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||'')))return error(403);
+ const store=(await db.query('SELECT id,name FROM stores WHERE slug=$1',[slug])).rows[0];
+ if(!store)return error(503);
+ if(req.method==='GET'&&url.pathname==='/')return respond(200,renderStore({name:store.name,products:await publicCatalog(db,store.id),language:lang,sandbox}));
+ if(req.method==='GET'&&url.pathname==='/api/catalog')return respond(200,JSON.stringify({name:store.name,products:await publicCatalog(db,store.id)}),'application/json; charset=utf-8');
+ const user=await auth.session(db,store.id,req);
+ if(req.method==='GET'&&url.pathname==='/admin'){
+ if(!user)return respond(200,loginPage(lang));
+ const [products,variants,imageRows,orderRows]=await Promise.all([
+ catalog(db,user).list(),db.query('SELECT * FROM storefront_variants WHERE client_id=$1',[store.id]),
+ db.query('SELECT * FROM storefront_images WHERE client_id=$1',[store.id]),
+ sandbox?db.query('SELECT * FROM storefront_orders WHERE store_id=$1 ORDER BY created_at DESC LIMIT 100',[store.id]):{rows:[]}
+ ]);
+ return respond(200,adminPage({products,variants:variants.rows,images:imageRows.rows,orders:orderRows.rows,lang,sandbox}));
+ }
+ if(req.method!=='POST')return error(404);
+ const isLogin=url.pathname==='/admin/login', isOrder=url.pathname==='/sandbox/order';
+ if(!isLogin&&!isOrder&&!user)return error(401);
+ if(isOrder&&!sandbox)return error(403);
+ const chunks=[];let count=0;
+ for await(const chunk of req){count+=chunk.length;if(count>32768){res.writeHead(413);res.end();return;}chunks.push(chunk);}
+ const params=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+ if(new Set(params.keys()).size!==Array.from(params.keys()).length)return error(400);
+ const v=Object.fromEntries(params);
+ if(isLogin){
+ if(Date.now()-windowStart>60000){attempts=0;windowStart=Date.now();}
+ if(++attempts>20)return error(429);
+ if(typeof v.username!=='string'||v.username.length>120)return error(400);
+ const token=await auth.login(db,store.id,v.username,v.password);
+ if(!token)return error(401);
+ res.setHeader('Set-Cookie',auth.sessionCookie(token,28800));return redirect();
+ }
+ if(isOrder){
+ const order=await orders.transaction(db,tx=>orders.createSandboxOrder(tx,store.id,{...v,quantity:Number(v.quantity)}));
+ return respond(201,page(t('Test order recorded','Testbestellung erfasst'),'<p>'+t('No charge or shipment was made.','Es wurde keine Zahlung oder Lieferung ausgelöst.')+'</p><p>'+order.id+'</p>',lang));
+ }
+ const cat=catalog(db,user),inv=inventory(db,user),img=images(db,user,allowedOrigins);
+ const product={title_de:v.title_de,title_en:v.title_en,description_de:v.description_de,description_en:v.description_en,price_cents:v.price_cents===''?null:(v.price_cents===undefined?NaN:Number(v.price_cents))};
+ let result;
+ switch(url.pathname){
+ case '/admin/logout':await auth.logout(db,store.id,req);res.setHeader('Set-Cookie',auth.sessionCookie());return redirect();
+ case '/admin/create':result=await cat.create(product);break;
+ case '/admin/update':result=await cat.update(v.id,product);break;
+ case '/admin/hide':result=await cat.hide(v.id);break;
+ case '/admin/stock':result=await inv.setStock(v.id,v.size,v.stock===''?NaN:Number(v.stock));break;
+ case '/admin/image':result=await img.register(v.id,v.url,v.alt_de,v.alt_en);break;
+ case '/admin/remove-image':result=await img.remove(v.id);break;
+ case '/admin/approve':result=await img.approve(v.id);break;
+ case '/admin/publish':result=await inv.publish(v.id);break;
+ case '/admin/order':if(!sandbox)return error(403);result=await orders.transaction(db,tx=>orders.advanceSandboxOrder(tx,store.id,v.id,v.action,v.tracking));break;
+ default:return error(404);
+ }
+ if(!result)return error(409);
+ return redirect();
+ }catch(error){if(!res.headersSent)respond(400,'Invalid request','text/plain; charset=utf-8');else res.end();}
+ });
+}
+if(require.main===module){
+ const {Pool}=require('pg');
+ const {DATABASE_URL,STORE_SLUG,STORE_ORIGIN}=process.env;
+ if(!DATABASE_URL||!STORE_SLUG||!STORE_ORIGIN)throw Error('Customer DATABASE_URL, STORE_SLUG and STORE_ORIGIN required');
+ const db=new Pool({connectionString:DATABASE_URL});
+ createServer({db,slug:STORE_SLUG,origin:STORE_ORIGIN,allowedOrigins:(process.env.STORE_IMAGE_ORIGINS||'').split(',').filter(Boolean),sandbox:process.env.STORE_SANDBOX==='true'}).listen(Number(process.env.PORT||3000));
+}
+module.exports={createServer};
