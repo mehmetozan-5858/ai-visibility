@@ -14,13 +14,14 @@ test('customer-owned standalone HTTP journey, tenant boundary, sandbox only',asy
  const pool={query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})};
  const origin='https://shop.example';
  let server,locked;
+ const mediaDirectory=await mkdtemp(join(tmpdir(),'store-media-'));
  try{
  for(const f of ['001_store.sql','002_admin_orders.sql'])await db.exec(await readFile(new URL('../storefront/standalone/migrations/'+f,import.meta.url),'utf8'));
  const a=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic A','a') RETURNING id")).rows[0].id;
  const b=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic B','b') RETURNING id")).rows[0].id;
  const password='synthetic-password-never-production';
  await db.query('INSERT INTO store_admin_accounts VALUES($1,$2,$3)',[a,'owner',await hashPassword(password)]);
- server=createServer({db:pool,slug:'a',origin,allowedOrigins:['https://storage.example'],sandbox:true});
+ server=createServer({db:pool,slug:'a',origin,allowedOrigins:['https://storage.example'],sandbox:true,mediaDirectory});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const base='http://127.0.0.1:'+server.address().port;
  let cookie='';
@@ -46,7 +47,19 @@ test('customer-owned standalone HTTP journey, tenant boundary, sandbox only',asy
  assert.equal((await post('/admin/image',{id:product,url:'https://storage.example/jacket.jpg',alt_de:'Jacke',alt_en:'Jacket'})).status,303);
  const image=(await db.query('SELECT id FROM storefront_images WHERE client_id=$1',[a])).rows[0].id;
  assert.equal((await post('/admin/approve',{id:image})).status,303);
+ const upload=async(id,bytes,type='image/png',authCookie=cookie)=>{const form=new FormData();form.set('id',id);form.set('photo',new Blob([bytes],{type}),'synthetic.png');return fetch(base+'/admin/upload',{method:'POST',headers:{origin,cookie:authCookie},body:form,redirect:'manual'});};
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==','base64');
+ assert.equal((await upload(product,png,'image/png','')).status,401);
+ assert.equal((await upload(other,png)).status,404);
+ assert.equal((await upload(product,Buffer.from('<svg>evil</svg>'))).status,400);
+ assert.equal((await upload(product,png)).status,303);
+ const uploaded=(await db.query("SELECT id,image_url FROM storefront_images WHERE client_id=$1 AND image_url LIKE 'https://shop.example/media/%'",[a])).rows[0];
+ const photoPath=new URL(uploaded.image_url).pathname;
+ assert.equal((await fetch(base+photoPath)).status,404);
+ assert.equal((await fetch(base+photoPath,{headers:{cookie}})).status,200);
+ assert.equal((await post('/admin/approve',{id:uploaded.id})).status,303);
  assert.equal((await post('/admin/publish',{id:product})).status,303);
+ const publicPhoto=await fetch(base+photoPath);assert.equal(publicPhoto.status,200);assert.equal(publicPhoto.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await publicPhoto.arrayBuffer()),png);
  const html=await (await fetch(base+'/?lang=en')).text();
  assert.match(html,/Jacket &lt;script&gt;/);
  assert.doesNotMatch(html,/Jacket <script>/);
@@ -76,9 +89,11 @@ test('customer-owned standalone HTTP journey, tenant boundary, sandbox only',asy
  const lockedBase='http://127.0.0.1:'+locked.address().port;
  assert.match(await (await fetch(lockedBase+'/admin',{headers:{cookie}})).text(),/Verwaltung anmelden/);
  assert.equal((await fetch(lockedBase+'/sandbox/order',{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded',cookie},body:new URLSearchParams(payload)})).status,403);
+ assert.equal((await post('/admin/remove-image',{id:uploaded.id})).status,303);
+ assert.equal((await fetch(base+photoPath)).status,404);
  assert.equal((await post('/admin/logout',{})).status,303);
  assert.equal((await post('/admin/create',p)).status,401);
- }finally{if(server)await new Promise(resolve=>server.close(resolve));if(locked)await new Promise(resolve=>locked.close(resolve));await db.close();}
+ }finally{if(server)await new Promise(resolve=>server.close(resolve));if(locked)await new Promise(resolve=>locked.close(resolve));await db.close();await rm(mediaDirectory,{recursive:true,force:true});}
 });
 
 test('export includes executable source and lockfile, verifies manifest and refuses overwrite',async()=>{

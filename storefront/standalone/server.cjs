@@ -7,11 +7,13 @@ const {renderStore}=require('./render.cjs');
 const {loginPage,adminPage,page}=require('./admin-render.cjs');
 const auth=require('./sessions.cjs');
 const orders=require('./orders.cjs');
-function createServer({db,slug,origin,allowedOrigins=[],sandbox=false}){
+const {mediaStore,MAX_IMAGE}=require('./media.cjs');
+function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirectory=null}){
  const canonical=new URL(origin);
  if(canonical.protocol!=='https:'||canonical.origin!==origin||canonical.username||canonical.password)throw Error('Require canonical customer HTTPS origin');
  if(!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug))throw Error('Invalid customer store slug');
  if(allowedOrigins.some(s=>{const u=new URL(s);return u.origin!==s||u.protocol!=='https:';}))throw Error('Invalid storage origins');
+ const media=mediaDirectory?mediaStore(mediaDirectory):null;
  // Bounded global login attempt window; production ingress rate limiting remains required.
  let attempts=0,windowStart=Date.now();
  return http.createServer(async(req,res)=>{
@@ -26,12 +28,22 @@ function createServer({db,slug,origin,allowedOrigins=[],sandbox=false}){
  const en=lang==='en', t=(a,b)=>en?a:b;
  const redirect=()=>{res.writeHead(303,{Location:'/admin?lang='+lang});res.end();};
  const error=(status)=>respond(status,page(t('Request unsuccessful','Anfrage fehlgeschlagen'),'<p>'+t('Please check your input or sign in.','Bitte prüfen Sie Ihre Eingaben oder melden Sie sich an.')+'</p>',lang));
- if(req.method==='POST'&&(req.headers.origin!==origin||!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type']||'')))return error(403);
+ const upload=url.pathname==='/admin/upload';
+ const type=req.headers['content-type']||'';
+ if(req.method==='POST'&&(req.headers.origin!==origin||!(upload?/^multipart\/form-data;/i.test(type):/^application\/x-www-form-urlencoded(?:;|$)/i.test(type))))return error(403);
  const store=(await db.query('SELECT id,name FROM stores WHERE slug=$1',[slug])).rows[0];
  if(!store)return error(503);
- if(req.method==='GET'&&url.pathname==='/')return respond(200,renderStore({name:store.name,products:await publicCatalog(db,store.id),language:lang,sandbox}));
+ if(req.method==='GET'&&url.pathname==='/')return respond(200,renderStore({name:store.name,products:await publicCatalog(db,store.id),language:lang,sandbox,uploadEnabled:Boolean(media)}));
  if(req.method==='GET'&&url.pathname==='/api/catalog')return respond(200,JSON.stringify({name:store.name,products:await publicCatalog(db,store.id)}),'application/json; charset=utf-8');
  const user=await auth.session(db,store.id,req);
+ if(req.method==='GET'&&url.pathname.startsWith('/media/')){
+ if(!media)return error(404);
+ const id=url.pathname.slice(7),link=origin+'/media/'+id;
+ const row=(await db.query('SELECT i.id FROM storefront_images i JOIN storefront_products p ON p.client_id=i.client_id AND p.id=i.product_id WHERE i.client_id=$1 AND i.image_url=$2 AND ($3 OR (i.approved AND p.published)) LIMIT 1',[store.id,link,Boolean(user)])).rows[0];
+ if(!row)return error(404);
+ const photo=await media.get(id);if(!photo)return error(404);
+ return respond(200,photo.bytes,photo.mime);
+ }
  if(req.method==='GET'&&url.pathname==='/admin'){
  if(!user)return respond(200,loginPage(lang));
  const [products,variants,imageRows,orderRows]=await Promise.all([
@@ -39,14 +51,29 @@ function createServer({db,slug,origin,allowedOrigins=[],sandbox=false}){
  db.query('SELECT * FROM storefront_images WHERE client_id=$1',[store.id]),
  sandbox?db.query('SELECT * FROM storefront_orders WHERE store_id=$1 ORDER BY created_at DESC LIMIT 100',[store.id]):{rows:[]}
  ]);
- return respond(200,adminPage({products,variants:variants.rows,images:imageRows.rows,orders:orderRows.rows,lang,sandbox}));
+ return respond(200,adminPage({products,variants:variants.rows,images:imageRows.rows,orders:orderRows.rows,lang,sandbox,uploadEnabled:Boolean(media)}));
  }
  if(req.method!=='POST')return error(404);
  const isLogin=url.pathname==='/admin/login', isOrder=url.pathname==='/sandbox/order';
  if(!isLogin&&!isOrder&&!user)return error(401);
  if(isOrder&&!sandbox)return error(403);
  const chunks=[];let count=0;
- for await(const chunk of req){count+=chunk.length;if(count>32768){res.writeHead(413);res.end();return;}chunks.push(chunk);}
+ for await(const chunk of req){count+=chunk.length;if(count>(upload?MAX_IMAGE+65536:32768)){res.writeHead(413);res.end();return;}chunks.push(chunk);}
+ if(upload){
+ if(!media||!user)return error(403);
+ const data=await new Response(Buffer.concat(chunks),{headers:{'content-type':type}}).formData();
+ if(new Set(data.keys()).size!==Array.from(data.keys()).length)return error(400);
+ const id=data.get('id'),photo=data.get('photo');
+ if(typeof id!=='string'||!photo||typeof photo.arrayBuffer!=='function'||photo.size>MAX_IMAGE)return error(400);
+ const product=(await db.query('SELECT id FROM storefront_products WHERE client_id=$1 AND id=$2',[store.id,id])).rows[0];
+ if(!product)return error(404);
+ const altDe=data.get('alt_de')??'',altEn=data.get('alt_en')??'';
+ if(typeof altDe!=='string'||typeof altEn!=='string'||altDe.length>500||altEn.length>500)return error(400);
+ const imageId=await media.put(Buffer.from(await photo.arrayBuffer()));
+ const registered=await images(db,user,[origin]).register(id,origin+'/media/'+imageId,altDe,altEn);
+ if(!registered)return error(409);
+ return redirect();
+ }
  const params=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
  if(new Set(params.keys()).size!==Array.from(params.keys()).length)return error(400);
  const v=Object.fromEntries(params);
@@ -88,6 +115,6 @@ if(require.main===module){
  const {DATABASE_URL,STORE_SLUG,STORE_ORIGIN}=process.env;
  if(!DATABASE_URL||!STORE_SLUG||!STORE_ORIGIN)throw Error('Customer DATABASE_URL, STORE_SLUG and STORE_ORIGIN required');
  const db=new Pool({connectionString:DATABASE_URL});
- createServer({db,slug:STORE_SLUG,origin:STORE_ORIGIN,allowedOrigins:(process.env.STORE_IMAGE_ORIGINS||'').split(',').filter(Boolean),sandbox:process.env.STORE_SANDBOX==='true'}).listen(Number(process.env.PORT||3000));
+ createServer({db,slug:STORE_SLUG,origin:STORE_ORIGIN,allowedOrigins:(process.env.STORE_IMAGE_ORIGINS||'').split(',').filter(Boolean),sandbox:process.env.STORE_SANDBOX==='true',mediaDirectory:process.env.STORE_MEDIA_DIRECTORY||null}).listen(Number(process.env.PORT||3000));
 }
 module.exports={createServer};

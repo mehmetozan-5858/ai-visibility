@@ -9,13 +9,14 @@ const area=(name,label,value)=>'<label>'+e(label)+'<textarea name="'+name+'">'+e
 const btn=t=>'<button type="submit">'+e(t)+'</button>';
 const form=(action,lang,content)=>'<form method="post" action="/admin/'+action+'?lang='+lang+'">'+content+'</form>';
 function loginPage(lang){const en=lang==='en';return page(en?'Admin sign in':'Verwaltung anmelden',form('login',lang,field('username',en?'Username':'Benutzername')+field('password',en?'Password':'Passwort','','password')+btn(en?'Sign in':'Anmelden')),lang);}
-function adminPage({products,variants,images,orders,lang,sandbox}){
+function adminPage({products,variants,images,orders,lang,sandbox,uploadEnabled=false}){
  const en=lang==='en', t=(a,b)=>en?a:b;
  const productFields=p=>field('title_de','Titel DE',p.title_de)+field('title_en','Title EN',p.title_en)+area('description_de','Beschreibung DE',p.description_de)+area('description_en','Description EN',p.description_en)+field('price_cents',t('Price (EUR cents)','Preis (Eurocent)'),p.price_cents,'number',false);
  const cards=products.map(p=>'<section><h2>'+e(en?p.title_en:p.title_de)+'</h2><p>'+t('Published: ','Sichtbar: ')+(p.published?t('yes','ja'):t('no','nein'))+'</p>'+
  form('update',lang,hidden('id',p.id)+productFields(p)+btn(t('Save','Speichern')))+
  '<p>'+e(variants.filter(v=>v.product_id===p.id).map(v=>v.size+': '+v.stock).join(' · '))+'</p>'+
  form('stock',lang,hidden('id',p.id)+field('size',t('Size','Größe'))+field('stock',t('Stock','Bestand'),'','number')+btn(t('Set stock','Bestand speichern')))+
+ (uploadEnabled?'<form method="post" enctype="multipart/form-data" action="/admin/upload?lang='+lang+'">'+hidden('id',p.id)+'<label>'+t('Upload PNG or JPEG (max 5 MB)','PNG oder JPEG hochladen (max. 5 MB)')+'<input type="file" name="photo" accept="image/png,image/jpeg" required></label>'+field('alt_de','Alternativtext DE','','text',false)+field('alt_en','Alt text EN','','text',false)+btn(t('Upload','Hochladen'))+'</form>':'')+
  form('image',lang,hidden('id',p.id)+field('url',t('Approved storage URL','Freigegebene Speicher-URL'),'','url')+field('alt_de','Alternativtext DE','', 'text',false)+field('alt_en','Alt text EN','','text',false)+btn(t('Register image','Bild registrieren')))+
  images.filter(i=>i.product_id===p.id).map(i=>'<div>'+e(i.image_url)+' '+(i.approved?t('Approved','Freigegeben'):form('approve',lang,hidden('id',i.id)+btn(t('Approve','Freigeben'))))+form('remove-image',lang,hidden('id',i.id)+btn(t('Remove reference','Bildverweis entfernen')))+'</div>').join('')+
  form(p.published?'hide':'publish',lang,hidden('id',p.id)+btn(p.published?t('Hide','Ausblenden'):t('Publish to catalog','Im Katalog anzeigen')) )+'</section>').join('');
