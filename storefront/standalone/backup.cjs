@@ -1,0 +1,89 @@
+'use strict';
+const {randomBytes,createCipheriv,createDecipheriv}=require('node:crypto');
+const {writeFile,readFile,stat}=require('node:fs/promises');
+const {transaction}=require('./orders.cjs');
+const {mediaStore}=require('./media.cjs');
+const LIMIT=64*1024*1024;
+const TABLES=[
+ ['stores','id','id name slug created_at'],
+ ['store_members','store_id','store_id auth_subject role'],
+ ['store_admin_accounts','store_id','store_id username password_hash'],
+ ['storefront_products','client_id','id client_id title_de title_en description_de description_en price_cents currency published created_at updated_at'],
+ ['storefront_variants','client_id','client_id product_id size stock'],
+ ['storefront_images','client_id','id client_id product_id image_url alt_de alt_en position approved'],
+ ['storefront_orders','store_id','id store_id request_id product_id size quantity unit_price_cents title_de title_en status tracking created_at'],
+ ['store_buyers','store_id','id store_id username password_hash created_at'],
+ ['buyer_orders','store_id','id store_id buyer_id request_id product_id size quantity unit_price_cents title_de title_en status stripe_session_id checkout_url payment_intent tracking refund_id refund_started_at created_at'],
+ ['buyer_payment_events','store_id','event_id store_id order_id received_at']
+];
+const keyBuffer=key=>{if(typeof key!=='string'||!/^([a-f0-9]{64})$/i.test(key))throw Error('Require customer 256-bit hexadecimal backup key');return Buffer.from(key,'hex');};
+function encrypt(data,key){
+ const plain=Buffer.from(JSON.stringify(data));if(plain.length>LIMIT)throw Error('Backup exceeds pilot limit');
+ const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',keyBuffer(key),iv);cipher.setAAD(Buffer.from('store-backup-v1'));
+ const encrypted=Buffer.concat([cipher.update(plain),cipher.final()]);
+ return Buffer.concat([Buffer.from('SBK1'),iv,cipher.getAuthTag(),encrypted]);
+}
+function decrypt(bytes,key){
+ if(bytes.length>LIMIT+32||bytes.length<32||bytes.subarray(0,4).toString()!=='SBK1')throw Error('Invalid backup');
+ const d=createDecipheriv('aes-256-gcm',keyBuffer(key),bytes.subarray(4,16));d.setAAD(Buffer.from('store-backup-v1'));d.setAuthTag(bytes.subarray(16,32));
+ return JSON.parse(Buffer.concat([d.update(bytes.subarray(32)),d.final()]).toString());
+}
+async function backup(db,{slug,origin,mediaDirectory,file,key}){
+ if(new URL(origin).origin!==origin)throw Error('Canonical origin required');
+ keyBuffer(key);
+ const data=await transaction(db,async tx=>{
+ await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+ const store=(await tx.query('SELECT id FROM stores WHERE slug=$1',[slug])).rows[0];
+ if(!store)throw Error('Store missing');
+ const rows={};
+ for(const [table,col,columns] of TABLES)rows[table]=(await tx.query('SELECT '+columns.replaceAll(' ',',')+' FROM '+table+' WHERE '+col+'=$1',[store.id])).rows;
+ // Do not restore open provider sessions from a potentially out of date snapshot.
+ if(rows.buyer_orders.some(o=>['reserved','checkout_open','refund_pending'].includes(o.status)))throw Error('Reconcile active payment orders before backup');
+ const media={};
+ for(const i of rows.storefront_images){
+ const prefix=origin+'/media/';
+ if(i.image_url.startsWith(prefix)){
+ const id=i.image_url.slice(prefix.length);if(media[id])continue;
+ if(!mediaDirectory)throw Error('Media directory required');
+ const photo=await mediaStore(mediaDirectory).get(id);if(!photo)throw Error('Referenced image missing');
+ media[id]=photo.bytes.toString('base64');
+ }
+ }
+ return {version:1,slug,origin,rows,media};
+ });
+ await writeFile(file,encrypt(data,key),{flag:'wx',mode:0o600});
+}
+async function restore(db,{slug,origin,mediaDirectory,file,key,confirm}){
+ if(confirm!=='RESTORE_EMPTY_CUSTOMER_DATABASE')throw Error('Explicit restore confirmation required');
+ if((await stat(file)).size>LIMIT+32)throw Error('Backup exceeds pilot limit');
+ const data=decrypt(await readFile(file),key);
+ if(data.version!==1||data.slug!==slug||data.origin!==origin||data.rows?.stores?.length!==1||data.rows.stores[0].slug!==slug)throw Error('Wrong store or origin');
+ const id=data.rows.stores[0].id;
+ await transaction(db,async tx=>{
+ await tx.query('LOCK TABLE stores IN ACCESS EXCLUSIVE MODE');
+ if((await tx.query('SELECT count(*)::int AS n FROM stores')).rows[0].n!==0)throw Error('Restore destination is not empty');
+ for(const [table,col,columns] of TABLES){
+ const fields=columns.split(' ');
+ if(!Array.isArray(data.rows[table]))throw Error('Missing table');
+ for(const row of data.rows[table]){
+ if(row[col]!==id||fields.some(f=>!Object.hasOwn(row,f)))throw Error('Invalid backup row');
+ await tx.query('INSERT INTO '+table+'('+fields.join(',')+') VALUES('+fields.map((_,i)=>'$'+(i+1)).join(',')+')',fields.map(f=>row[f]));
+ }
+ }
+ for(const [name,b64] of Object.entries(data.media)){
+ if(!mediaDirectory)throw Error('Media directory required');
+ if(await mediaStore(mediaDirectory).put(Buffer.from(b64,'base64'))!==name)throw Error('Media hash mismatch');
+ }
+ });
+}
+if(require.main===module){
+ (async()=>{
+ const {Pool}=require('pg');
+ const {DATABASE_URL,STORE_SLUG,STORE_ORIGIN,STORE_MEDIA_DIRECTORY,STORE_BACKUP_KEY,STORE_RESTORE_CONFIRM}=process.env;
+ const [action,file]=process.argv.slice(2);
+ if(!DATABASE_URL||!STORE_SLUG||!STORE_ORIGIN||!file||!['backup','restore'].includes(action))throw Error('Usage: node standalone/backup.cjs backup|restore FILE');
+ const db=new Pool({connectionString:DATABASE_URL});
+ try{await (action==='backup'?backup:restore)(db,{slug:STORE_SLUG,origin:STORE_ORIGIN,mediaDirectory:STORE_MEDIA_DIRECTORY,file,key:STORE_BACKUP_KEY,confirm:STORE_RESTORE_CONFIRM});console.log(action+' completed');}finally{await db.end();}
+ })().catch(()=>{console.error('Backup or restore failed; check customer configuration and maintenance state');process.exitCode=1;});
+}
+module.exports={backup,restore,encrypt,decrypt};

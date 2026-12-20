@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node standalone/server.cjs",
     "bootstrap-admin": "node standalone/bootstrap-admin.cjs",
-    "test": "node --test standalone/smoke.test.mjs"
+    "test": "node --test standalone/*.test.mjs"
   },
   "dependencies": {
     "pg": "8.16.3"

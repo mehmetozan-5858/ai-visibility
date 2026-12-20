@@ -9,7 +9,7 @@ const area=(name,label,value)=>'<label>'+e(label)+'<textarea name="'+name+'">'+e
 const btn=t=>'<button type="submit">'+e(t)+'</button>';
 const form=(action,lang,content)=>'<form method="post" action="/admin/'+action+'?lang='+lang+'">'+content+'</form>';
 function loginPage(lang){const en=lang==='en';return page(en?'Admin sign in':'Verwaltung anmelden',form('login',lang,field('username',en?'Username':'Benutzername')+field('password',en?'Password':'Passwort','','password')+btn(en?'Sign in':'Anmelden')),lang);}
-function adminPage({products,variants,images,orders,lang,sandbox,uploadEnabled=false}){
+function adminPage({products,variants,images,orders,lang,sandbox,uploadEnabled=false,buyerPilot=false}){
  const en=lang==='en', t=(a,b)=>en?a:b;
  const productFields=p=>field('title_de','Titel DE',p.title_de)+field('title_en','Title EN',p.title_en)+area('description_de','Beschreibung DE',p.description_de)+area('description_en','Description EN',p.description_en)+field('price_cents',t('Price (EUR cents)','Preis (Eurocent)'),p.price_cents,'number',false);
  const cards=products.map(p=>'<section><h2>'+e(en?p.title_en:p.title_de)+'</h2><p>'+t('Published: ','Sichtbar: ')+(p.published?t('yes','ja'):t('no','nein'))+'</p>'+
@@ -21,6 +21,6 @@ function adminPage({products,variants,images,orders,lang,sandbox,uploadEnabled=f
  images.filter(i=>i.product_id===p.id).map(i=>'<div>'+e(i.image_url)+' '+(i.approved?t('Approved','Freigegeben'):form('approve',lang,hidden('id',i.id)+btn(t('Approve','Freigeben'))))+form('remove-image',lang,hidden('id',i.id)+btn(t('Remove reference','Bildverweis entfernen')))+'</div>').join('')+
  form(p.published?'hide':'publish',lang,hidden('id',p.id)+btn(p.published?t('Hide','Ausblenden'):t('Publish to catalog','Im Katalog anzeigen')) )+'</section>').join('');
  const orderList=sandbox?'<section><h2>'+t('Sandbox orders – no real payments','Testbestellungen – keine echten Zahlungen')+'</h2>'+orders.map(o=>'<p>'+e(o.id)+' · '+e(en?o.title_en:o.title_de)+' · '+e(o.size)+' × '+e(o.quantity)+' · '+e(o.status)+' '+e(o.tracking||'')+'</p>'+ (o.status==='sandbox_pending'?form('order',lang,hidden('id',o.id)+hidden('action','pay')+btn(t('Simulate payment','Zahlung simulieren')))+form('order',lang,hidden('id',o.id)+hidden('action','cancel')+btn(t('Cancel test','Test stornieren'))):o.status==='sandbox_paid'?form('order',lang,hidden('id',o.id)+hidden('action','ship')+field('tracking',t('Test tracking number','Test-Sendungsnummer'))+btn(t('Simulate shipping','Versand simulieren'))):'')).join('')+'</section>':'';
- return page(t('Store administration','Shop-Verwaltung'),form('logout',lang,btn(t('Sign out','Abmelden')))+'<section><h2>'+t('New product','Neues Produkt')+'</h2>'+form('create',lang,productFields({})+btn(t('Create','Erstellen')))+'</section>'+cards+orderList,lang);
+ return page(t('Store administration','Shop-Verwaltung'),form('logout',lang,btn(t('Sign out','Abmelden')))+(buyerPilot?'<p><a href="/admin/buyer-orders?lang='+lang+'">'+t('Buyer test orders','Käufer-Testbestellungen')+'</a></p>':'')+'<section><h2>'+t('New product','Neues Produkt')+'</h2>'+form('create',lang,productFields({})+btn(t('Create','Erstellen')))+'</section>'+cards+orderList,lang);
 }
 module.exports={loginPage,adminPage,page};

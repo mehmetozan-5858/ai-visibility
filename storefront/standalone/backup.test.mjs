@@ -1,0 +1,42 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {testDb} from './test-db.mjs';
+import {readFile,mkdtemp,rm,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {backup,restore,decrypt} from './backup.cjs';
+import {mediaStore} from './media.cjs';
+import {hashPassword} from './sessions.cjs';
+test('encrypted customer data and image backup restores only into empty migrated store',async()=>{
+ const src=await testDb(),dst=await testDb(),pool=db=>db;
+ const dir=await mkdtemp(join(tmpdir(),'owner-backup-')),media=join(dir,'media'),restored=join(dir,'restored');
+ const key=randomBytes(32).toString('hex'),file=join(dir,'customer.sbk'),origin='https://shop.example',slug='test';
+ try{
+ for(const db of [src,dst])for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ const store=(await src.query("INSERT INTO stores(name,slug) VALUES('Synthetic customer','test') RETURNING id")).rows[0].id;
+ await src.query("INSERT INTO stores(name,slug) VALUES('Excluded tenant','excluded')");
+ await src.query('INSERT INTO store_admin_accounts VALUES($1,$2,$3)',[store,'owner',await hashPassword('synthetic-password-only')]);
+ await src.query("INSERT INTO store_admin_sessions VALUES('synthetic-session',$1,'owner',now()+interval '1 hour')",[store]);
+ const p=(await src.query("INSERT INTO storefront_products(client_id,title_de,title_en,price_cents,published) VALUES($1,'Jacke','Jacket',1234,true) RETURNING id",[store])).rows[0].id;
+ await src.query("INSERT INTO storefront_variants VALUES($1,$2,'M',3)",[store,p]);
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==','base64');
+ const image=await mediaStore(media).put(png);
+ await src.query("INSERT INTO storefront_images(client_id,product_id,image_url,approved) VALUES($1,$2,$3,true)",[store,p,origin+'/media/'+image]);
+ await backup(pool(src),{slug,origin,mediaDirectory:media,file,key});
+ assert.equal((await stat(file)).mode&0o777,0o600);
+ const blob=await readFile(file);assert.doesNotMatch(blob.toString(),/Synthetic customer|synthetic-session/);
+ assert.throws(()=>decrypt(blob,randomBytes(32).toString('hex')));
+ const modified=Buffer.from(blob);modified[modified.length-1]^=1;assert.throws(()=>decrypt(modified,key));
+ const options={slug,origin,mediaDirectory:restored,file,key,confirm:'RESTORE_EMPTY_CUSTOMER_DATABASE'};
+ await assert.rejects(restore(pool(dst),{...options,confirm:''}));
+ await assert.rejects(restore(pool(dst),{...options,slug:'wrong'}));
+ await restore(pool(dst),options);
+ assert.deepEqual((await dst.query('SELECT name FROM stores')).rows,[{name:'Synthetic customer'}]);
+ assert.equal((await dst.query('SELECT stock FROM storefront_variants')).rows[0].stock,3);
+ assert.deepEqual((await mediaStore(restored).get(image)).bytes,png);
+ assert.equal((await dst.query('SELECT * FROM store_admin_sessions')).rows.length,0);
+ await assert.rejects(restore(pool(dst),options));
+ await assert.rejects(backup(pool(src),{slug,origin,mediaDirectory:media,file,key}));
+ }finally{await src.close();await dst.close();await rm(dir,{recursive:true,force:true});}
+});

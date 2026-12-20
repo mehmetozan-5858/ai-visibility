@@ -21,7 +21,7 @@ jobs:
       - run: npm ci --prefix storefront/standalone
       - run: npm audit --omit=dev --audit-level=moderate --prefix storefront/standalone
       - run: ln -s storefront/standalone/node_modules node_modules
-      - run: node --test tests/storefront-standalone.test.mjs tests/storefront-http-delivery.test.mjs storefront/standalone/smoke.test.mjs
+      - run: node --test tests/storefront-standalone.test.mjs tests/storefront-http-delivery.test.mjs storefront/standalone/*.test.mjs
       - name: Verify fresh independent export
         run: |
           node storefront/standalone/export.mjs "$RUNNER_TEMP/independent-shop"
@@ -50,3 +50,30 @@ jobs:
       - run: node -e "require('@expo/fingerprint').createProjectHashAsync(process.cwd()).then(console.log).catch(e=>{console.error(e);process.exitCode=1})"
       - run: npm run bundle:ios
       - run: npm run bundle:android
+  customer-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: storefront_ci
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: storefront_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U storefront_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      STOREFRONT_CI_PG_URL: postgresql://storefront_ci:synthetic-ci-only@127.0.0.1:5432/storefront_ci
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix storefront/standalone
+      - run: node --test storefront/standalone/buyer-checkout.test.mjs storefront/standalone/backup.test.mjs

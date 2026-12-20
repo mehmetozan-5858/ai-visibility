@@ -12,3 +12,6 @@ dist-android/
 *.keystore
 *.sqlite
 *.db
+*.sbk
+*.backup
+*.dump
