@@ -16,7 +16,7 @@ test('customer-owned standalone HTTP journey, tenant boundary, sandbox only',asy
  let server,locked;
  const mediaDirectory=await mkdtemp(join(tmpdir(),'store-media-'));
  try{
- for(const f of ['001_store.sql','002_admin_orders.sql'])await db.exec(await readFile(new URL('../storefront/standalone/migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql','005_commercial_mode.sql'])await db.exec(await readFile(new URL('../storefront/standalone/migrations/'+f,import.meta.url),'utf8'));
  const a=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic A','a') RETURNING id")).rows[0].id;
  const b=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic B','b') RETURNING id")).rows[0].id;
  const password='synthetic-password-never-production';

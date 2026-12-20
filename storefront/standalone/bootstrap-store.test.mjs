@@ -7,7 +7,7 @@ import {verifyPassword} from './sessions.cjs';
 test('fresh owner bootstrap is atomic and cannot reset an existing account',async()=>{
  const db=await testDb();
  try{
- for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql','005_commercial_mode.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
  const v={slug:'synthetic',name:'Synthetic',username:'owner',password:'synthetic-password-one',confirm:'CREATE_EMPTY_CUSTOMER_STORE'};
  await assert.rejects(bootstrap(db,{...v,confirm:''}));
  await bootstrap(db,v);

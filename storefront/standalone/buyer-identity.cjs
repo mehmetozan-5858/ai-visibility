@@ -45,18 +45,21 @@ async function consume(db,store,token,purpose,password){
  return true;
  });
 }
-function testMailer({host,port,user,password,from,allowed,transportFactory}){
+function makeMailer({host,port,user,password,from,allowed,transportFactory,live=false}){
  const normalized=normalizeEmail(from);
  const recipients=new Set((allowed||[]).map(normalizeEmail).filter(Boolean));
- if(!normalized||typeof host!=='string'||!/^[a-zA-Z0-9.-]+$/.test(host)||![465,587].includes(port)||!user||!password||!recipients.size)throw Error('Customer SMTP test configuration required');
+ if(!normalized||typeof host!=='string'||!/^[a-zA-Z0-9.-]+$/.test(host)||![465,587].includes(port)||!user||!password||(!live&&!recipients.size))throw Error('Customer SMTP test configuration required');
  const create=transportFactory||require('nodemailer').createTransport;
  const transport=create({host,port,secure:port===465,requireTLS:true,auth:{user,pass:password},tls:{rejectUnauthorized:true,minVersion:'TLSv1.2'},connectionTimeout:15000,greetingTimeout:15000,socketTimeout:20000});
- return {allows:email=>recipients.has(normalizeEmail(email)),async send({to,purpose,link}){
- if(!recipients.has(normalizeEmail(to)))throw Error('Recipient not approved for pilot');
+ const allows=email=>live?Boolean(normalizeEmail(email)):recipients.has(normalizeEmail(email));
+ return {mode:live?'live':'test',allows,async send({to,purpose,link}){
+ if(!allows(to))throw Error('Recipient not approved for pilot');
  if(!['verify','reset'].includes(purpose)||typeof link!=='string'||!link.startsWith('https://'))throw Error('Invalid message');
- const subject=purpose==='verify'?'Test account verification / Testkonto bestätigen':'Test password reset / Testpasswort zurücksetzen';
- const result=await transport.sendMail({from:normalized,to,subject,text:'Test only / Nur Test. Link (30 min): '+link+'\nIf unsolicited, ignore this message. / Falls unaufgefordert, ignorieren.'});
+ const subject=purpose==='verify'?(live?'Account verification / Konto bestätigen':'Test account verification / Testkonto bestätigen'):(live?'Password reset / Passwort zurücksetzen':'Test password reset / Testpasswort zurücksetzen');
+ const result=await transport.sendMail({from:normalized,to,subject,text:(live?'':'Test only / Nur Test. ')+'Link (30 min): '+link+'\nIf unsolicited, ignore this message. / Falls unaufgefordert, ignorieren.'});
  if(!Array.isArray(result.accepted)||!result.accepted.some(x=>normalizeEmail(x)===normalizeEmail(to)))throw Error('Test email not accepted');
  }};
 }
-module.exports={normalizeEmail,issue,consume,testMailer};
+const testMailer=config=>makeMailer({...config,live:false});
+const commercialMailer=config=>{if(config.approval?.mode!=='live')throw Error('Commercial approval required');return makeMailer({...config,live:true});};
+module.exports={normalizeEmail,issue,consume,testMailer,commercialMailer};

@@ -24,7 +24,7 @@ test('provider-confirmed test reconciliation, buyer cancellation and single stoc
  }});
  try{
  await assert.rejects(main({}));
- for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql','005_commercial_mode.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
  const store=(await db.query("INSERT INTO stores(name,slug) VALUES('Test','test') RETURNING id")).rows[0].id;
  const otherStore=(await db.query("INSERT INTO stores(name,slug) VALUES('Other','other') RETURNING id")).rows[0].id;
  const buyer=(await db.query("INSERT INTO store_buyers(store_id,username,password_hash) VALUES($1,'buyer','synthetic') RETURNING id",[store])).rows[0].id;

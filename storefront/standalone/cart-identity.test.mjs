@@ -27,7 +27,7 @@ test('verified buyer, multi-item cart, atomic stock and password recovery',async
  return Response.json({id,url:'https://checkout.stripe.com/c/pay/'+id,livemode:false,amount_total:total,currency:'eur',client_reference_id:body.client_reference_id});
  }});
  try{
- for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql','005_commercial_mode.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
  const store=(await db.query("INSERT INTO stores(name,slug) VALUES('Synthetic','test') RETURNING id")).rows[0].id;
  const otherStore=(await db.query("INSERT INTO stores(name,slug) VALUES('Other store','other') RETURNING id")).rows[0].id;
  async function product(title,price,storeId=store){const id=(await db.query('INSERT INTO storefront_products(client_id,title_de,title_en,price_cents,published) VALUES($1,$2,$2,$3,true) RETURNING id',[storeId,title,price])).rows[0].id;await db.query("INSERT INTO storefront_variants VALUES($1,$2,'M',3)",[storeId,id]);await db.query("INSERT INTO storefront_images(client_id,product_id,image_url,approved) VALUES($1,$2,'https://images.example/a.jpg',true)",[storeId,id]);return id;}

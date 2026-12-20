@@ -13,7 +13,7 @@ test('encrypted customer data and image backup restores only into empty migrated
  const dir=await mkdtemp(join(tmpdir(),'owner-backup-')),media=join(dir,'media'),restored=join(dir,'restored');
  const key=randomBytes(32).toString('hex'),file=join(dir,'customer.sbk'),origin='https://shop.example',slug='test';
  try{
- for(const db of [src,dst])for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
+ for(const db of [src,dst])for(const f of ['001_store.sql','002_admin_orders.sql','003_buyer_checkout.sql','004_cart_identity.sql','005_commercial_mode.sql'])await db.exec(await readFile(new URL('./migrations/'+f,import.meta.url),'utf8'));
  const store=(await src.query("INSERT INTO stores(name,slug) VALUES('Synthetic customer','test') RETURNING id")).rows[0].id;
  await src.query("INSERT INTO stores(name,slug) VALUES('Excluded tenant','excluded')");
  await src.query('INSERT INTO store_admin_accounts VALUES($1,$2,$3)',[store,'owner',await hashPassword('synthetic-password-only')]);

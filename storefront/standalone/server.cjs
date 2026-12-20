@@ -9,16 +9,20 @@ const auth=require('./sessions.cjs');
 const orders=require('./orders.cjs');
 const {mediaStore,MAX_IMAGE}=require('./media.cjs');
 const {handler:buyerHandler}=require('./buyer-http.cjs');
-const {testStripe}=require('./stripe-test.cjs');
-const {testMailer}=require('./buyer-identity.cjs');
+const {testStripe,commercialStripe}=require('./stripe-test.cjs');
+const {testMailer,commercialMailer}=require('./buyer-identity.cjs');
 const {loadProfile}=require('./merchant-profile.cjs');
-function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirectory=null,stripeTest=null,mailer=null,profile=null}){
+const {loadApproval,validateApproval,activate}=require('./commercial-activation.cjs');
+function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirectory=null,stripeTest=null,stripeLive=null,approval=null,mailer=null,profile=null}){
  const canonical=new URL(origin);
  if(canonical.protocol!=='https:'||canonical.origin!==origin||canonical.username||canonical.password)throw Error('Require canonical customer HTTPS origin');
  if(!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug))throw Error('Invalid customer store slug');
  if(allowedOrigins.some(s=>{const u=new URL(s);return u.origin!==s||u.protocol!=='https:';}))throw Error('Invalid storage origins');
- if((stripeTest||mailer||profile)&&!sandbox)throw Error('Stripe pilot requires isolated sandbox');
- const pilot=stripeTest?buyerHandler({db,origin,stripe:stripeTest,mailer,profile}):null;
+ const commercial=Boolean(stripeLive);
+ if(commercial){if(sandbox||stripeTest||stripeLive.mode!=='live'||mailer?.mode!=='live')throw Error('Separate approved commercial mode required');validateApproval(approval,{slug,origin,profile});}
+ else if((stripeTest||mailer||profile)&&!sandbox||stripeTest?.mode==='live'||mailer?.mode==='live'||profile?.mode==='commercial')throw Error('Stripe pilot requires isolated sandbox');
+ const stripe=stripeLive||stripeTest;
+ const pilot=stripe?buyerHandler({db,origin,stripe,mailer,profile}):null;
  const media=mediaDirectory?mediaStore(mediaDirectory):null;
  // Bounded global login attempt window; production ingress rate limiting remains required.
  let attempts=0,windowStart=Date.now();
@@ -36,12 +40,17 @@ function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirec
  const error=(status)=>respond(status,page(t('Request unsuccessful','Anfrage fehlgeschlagen'),'<p>'+t('Please check your input or sign in.','Bitte prüfen Sie Ihre Eingaben oder melden Sie sich an.')+'</p>',lang));
  const upload=url.pathname==='/admin/upload';
  const type=req.headers['content-type']||'';
- const buyerRoute=url.pathname.startsWith('/buyer')||url.pathname==='/policies'||url.pathname==='/webhooks/stripe-test'||url.pathname==='/admin/buyer-orders'||url.pathname==='/admin/buyer-action';
+ const buyerRoute=url.pathname.startsWith('/buyer')||url.pathname==='/policies'||url.pathname==='/webhooks/stripe-test'||url.pathname==='/webhooks/stripe-live'||url.pathname==='/admin/buyer-orders'||url.pathname==='/admin/buyer-action';
  if(!buyerRoute&&req.method==='POST'&&(req.headers.origin!==origin||!(upload?/^multipart\/form-data;/i.test(type):/^application\/x-www-form-urlencoded(?:;|$)/i.test(type))))return error(403);
  const store=(await db.query('SELECT id,name FROM stores WHERE slug=$1',[slug])).rows[0];
  if(!store)return error(503);
+ if(commercial||sandbox){
+ const activation=(await db.query('SELECT * FROM store_commercial_activation WHERE store_id=$1',[store.id])).rows[0];
+ if(commercial?(!activation||activation.account_id!==approval.stripeAccountId||activation.origin!==origin||activation.approved_profile_version!==profile.version):Boolean(activation))return error(503);
+ }
+ if(url.pathname.startsWith('/webhooks/')&&url.pathname!==(commercial?'/webhooks/stripe-live':'/webhooks/stripe-test'))return error(404);
  if(buyerRoute){if(!pilot)return error(404);await pilot({req,res,url,lang,store,respond});return;}
- if(req.method==='GET'&&url.pathname==='/'){const all=await publicCatalog(db,store.id),id=url.searchParams.get('product');const products=id?all.filter(p=>p.id===id):all;if(id&&!products.length)return error(404);return respond(200,renderStore({name:store.name,products,language:lang,sandbox,buyerPilot:Boolean(pilot),merchantProfile:Boolean(profile),uploadEnabled:Boolean(media)}));}
+ if(req.method==='GET'&&url.pathname==='/'){const all=await publicCatalog(db,store.id),id=url.searchParams.get('product');const products=id?all.filter(p=>p.id===id):all;if(id&&!products.length)return error(404);return respond(200,renderStore({name:store.name,products,language:lang,sandbox,commercial,buyerPilot:Boolean(pilot),merchantProfile:Boolean(profile),uploadEnabled:Boolean(media)}));}
  if(req.method==='GET'&&url.pathname==='/api/catalog')return respond(200,JSON.stringify({name:store.name,products:await publicCatalog(db,store.id)}),'application/json; charset=utf-8');
  const user=await auth.session(db,store.id,req);
  if(req.method==='GET'&&url.pathname.startsWith('/media/')){
@@ -59,7 +68,7 @@ function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirec
  db.query('SELECT * FROM storefront_images WHERE client_id=$1',[store.id]),
  sandbox?db.query('SELECT * FROM storefront_orders WHERE store_id=$1 ORDER BY created_at DESC LIMIT 100',[store.id]):{rows:[]}
  ]);
- return respond(200,adminPage({products,variants:variants.rows,images:imageRows.rows,orders:orderRows.rows,lang,sandbox,buyerPilot:Boolean(pilot),uploadEnabled:Boolean(media)}));
+ return respond(200,adminPage({products,variants:variants.rows,images:imageRows.rows,orders:orderRows.rows,lang,sandbox,commercial,buyerPilot:Boolean(pilot),uploadEnabled:Boolean(media)}));
  }
  if(req.method!=='POST')return error(404);
  const isLogin=url.pathname==='/admin/login', isOrder=url.pathname==='/sandbox/order';
@@ -118,14 +127,30 @@ function createServer({db,slug,origin,allowedOrigins=[],sandbox=false,mediaDirec
  }catch(error){if(!res.headersSent)respond(400,'Invalid request','text/plain; charset=utf-8');else res.end();}
  });
 }
-if(require.main===module){
+async function start(env=process.env){
  const {Pool}=require('pg');
- const {DATABASE_URL,STORE_SLUG,STORE_ORIGIN}=process.env;
+ const {DATABASE_URL,STORE_SLUG,STORE_ORIGIN}=env;
  if(!DATABASE_URL||!STORE_SLUG||!STORE_ORIGIN)throw Error('Customer DATABASE_URL, STORE_SLUG and STORE_ORIGIN required');
  const db=new Pool({connectionString:DATABASE_URL});
- const profile=process.env.STORE_MERCHANT_TEST_PROFILE?loadProfile(process.env.STORE_MERCHANT_TEST_PROFILE):null;
- const mailer=process.env.STORE_SMTP_TEST==='true'?testMailer({host:process.env.STORE_SMTP_HOST,port:Number(process.env.STORE_SMTP_PORT),user:process.env.STORE_SMTP_USER,password:process.env.STORE_SMTP_PASSWORD,from:process.env.STORE_SMTP_FROM,allowed:(process.env.STORE_SMTP_ALLOWED||'').split(',')}):null;
- const stripeTest=process.env.STORE_STRIPE_TEST==='true'?testStripe({key:process.env.STORE_STRIPE_TEST_KEY,secret:process.env.STORE_STRIPE_TEST_WEBHOOK,origin:STORE_ORIGIN}):null;
- createServer({db,slug:STORE_SLUG,origin:STORE_ORIGIN,allowedOrigins:(process.env.STORE_IMAGE_ORIGINS||'').split(',').filter(Boolean),sandbox:process.env.STORE_SANDBOX==='true',mediaDirectory:process.env.STORE_MEDIA_DIRECTORY||null,stripeTest,mailer,profile}).listen(Number(process.env.PORT||3000));
+ try{
+ const live=env.STORE_COMMERCIAL==='true';
+ const smtp={host:env.STORE_SMTP_HOST,port:Number(env.STORE_SMTP_PORT),user:env.STORE_SMTP_USER,password:env.STORE_SMTP_PASSWORD,from:env.STORE_SMTP_FROM};
+ let profile=null,mailer=null,stripeTest=null,stripeLive=null,approval=null;
+ if(live){
+ if(env.STORE_SANDBOX==='true'||env.STORE_STRIPE_TEST==='true'||env.STORE_SMTP_TEST==='true'||env.STORE_MERCHANT_TEST_PROFILE)throw Error('Cannot mix test and live mode');
+ profile=loadProfile(env.STORE_COMMERCIAL_PROFILE,{commercial:true});
+ approval=loadApproval(env.STORE_COMMERCIAL_APPROVAL,{slug:STORE_SLUG,origin:STORE_ORIGIN,profile});
+ stripeLive=commercialStripe({key:env.STORE_STRIPE_LIVE_KEY,secret:env.STORE_STRIPE_LIVE_WEBHOOK,origin:STORE_ORIGIN,approval});
+ mailer=commercialMailer({...smtp,approval});
+ await activate(db,{slug:STORE_SLUG,origin:STORE_ORIGIN,profile,approval,stripe:stripeLive});
+ }else{
+ profile=env.STORE_MERCHANT_TEST_PROFILE?loadProfile(env.STORE_MERCHANT_TEST_PROFILE):null;
+ mailer=env.STORE_SMTP_TEST==='true'?testMailer({...smtp,allowed:(env.STORE_SMTP_ALLOWED||'').split(',')}):null;
+ stripeTest=env.STORE_STRIPE_TEST==='true'?testStripe({key:env.STORE_STRIPE_TEST_KEY,secret:env.STORE_STRIPE_TEST_WEBHOOK,origin:STORE_ORIGIN}):null;
+ }
+ const server=createServer({db,slug:STORE_SLUG,origin:STORE_ORIGIN,allowedOrigins:(env.STORE_IMAGE_ORIGINS||'').split(',').filter(Boolean),sandbox:env.STORE_SANDBOX==='true',mediaDirectory:env.STORE_MEDIA_DIRECTORY||null,stripeTest,stripeLive,approval,mailer,profile});
+ server.listen(Number(env.PORT||3000));
+ }catch(e){await db.end();throw e;}
 }
-module.exports={createServer};
+if(require.main===module)start().catch(()=>{console.error('Store startup rejected; check customer configuration');process.exitCode=1;});
+module.exports={createServer,start};
