@@ -12,5 +12,15 @@ export async function testDb(){
  const name='storefront_test_'+randomUUID().replaceAll('-','');
  const admin=new Pool({connectionString:ci});await admin.query('CREATE DATABASE '+name);
  u.pathname='/'+name;const pool=new Pool({connectionString:u.href});
- return {query:(...a)=>pool.query(...a),exec:s=>pool.query(s),connect:()=>pool.connect(),close:async()=>{await pool.end();await admin.query('DROP DATABASE '+name+' WITH (FORCE)');await admin.end();}};
+ return {query:(...a)=>pool.query(...a),exec:s=>pool.query(s),connect:()=>pool.connect(),close:async()=>{
+ // Never forcibly terminate a database session in CI. Allow normal socket teardown,
+ // then report cleanup failure rather than masking a still-active connection.
+ await pool.end();
+ try{
+ for(let i=0;;i++)try{await admin.query('DROP DATABASE '+name);break;}catch(e){
+ if(e.code!=='55006'||i===4)throw e;
+ await new Promise(r=>setTimeout(r,200*(i+1)));
+ }
+ }finally{await admin.end();}
+ }};
 }
