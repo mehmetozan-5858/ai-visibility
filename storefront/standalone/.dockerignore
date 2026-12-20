@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!catalog.cjs
+!inventory.cjs
+!images.cjs
+!standalone/
+!standalone/*.cjs
+!standalone/migrations/
+!standalone/migrations/*.sql

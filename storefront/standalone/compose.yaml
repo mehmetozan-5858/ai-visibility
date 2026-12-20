@@ -1,0 +1,40 @@
+# Customer-owned isolated pilot only. Do not use commercial accounts or data.
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: storefront
+      POSTGRES_USER: storefront
+      POSTGRES_PASSWORD: ${STORE_DB_PASSWORD:?Set a customer-owned database password}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./standalone/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U storefront -d storefront"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+  shop:
+    build: .
+    environment:
+      DATABASE_URL: ${STORE_DATABASE_URL:?Set the independent database connection URI}
+      STORE_SLUG: ${STORE_SLUG:?Set the customer slug}
+      STORE_ORIGIN: ${STORE_ORIGIN:?Set the approved HTTPS origin}
+      STORE_IMAGE_ORIGINS: ${STORE_IMAGE_ORIGINS:-}
+      STORE_SANDBOX: ${STORE_SANDBOX:-false}
+      STORE_STRIPE_TEST: ${STORE_STRIPE_TEST:-false}
+      STORE_STRIPE_TEST_KEY: ${STORE_STRIPE_TEST_KEY:-}
+      STORE_STRIPE_TEST_WEBHOOK: ${STORE_STRIPE_TEST_WEBHOOK:-}
+      STORE_MEDIA_DIRECTORY: /app/media
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - media:/app/media
+    restart: unless-stopped
+volumes:
+  dbdata:
+  media:
