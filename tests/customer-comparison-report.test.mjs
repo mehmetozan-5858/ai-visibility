@@ -41,7 +41,7 @@ test('historical verified flags cannot support a passage absent from the display
  assert.deepEqual(comparisonReportRows([{...row,results:[{...result,answer:''}]}],id),[]);
 });
 test('evidence-only pilot renders a valid PDF without requiring or inventing a scored scan',async()=>{
- const response=await buildReportResponse({clientId:id,clients:[{id,name:'ZERA TEST'}],allScans:[],comparisons:[row],pilot:true});
+ const response=await buildReportResponse({clientId:id,clients:[{id,name:'ZERA TEST'}],allScans:[],comparisons:[null,row,{...row,clientId:other}],pilot:true});
  assert.equal(response.headers.get('content-type'),'application/pdf');
  const pdf=await PDFDocument.load(await response.arrayBuffer());assert.ok(pdf.getPageCount()>=1);
 });
