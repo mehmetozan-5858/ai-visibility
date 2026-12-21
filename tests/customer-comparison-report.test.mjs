@@ -86,3 +86,17 @@ test('invalid evidence rows do not consume the display limit',()=>{
  assert.equal(rows[0].query,row.query);
  assert.equal(comparisonReportRows(Array(21).fill(row),id).length,20);
 });
+
+test('PDF omits missing evidence dates and prints known dates',async()=>{
+ const response=await buildReportResponse({clientId:id,clients:[{id,name:'Synthetic customer'}],allScans:[],
+  comparisons:[{...row,query:'Missing date fixture',createdAt:null},{...row,query:'Known date fixture'}],pilot:true});
+ const pdf=await PDFDocument.load(await response.arrayBuffer());
+ const streams=pdf.context.enumerateIndirectObjects().map(([,object])=>object)
+  .filter(object=>object instanceof PDFRawStream && String(object.dict.get(pdf.context.obj('Subtype'))) !== '/Image')
+  .map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii')).join('\n');
+ const encoded=text=>Buffer.from(text).toString('hex').toUpperCase();
+ const dateLabel=value=>'Kayit: '+new Date(value).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'});
+ assert.ok(streams.includes(encoded('Sorgu: Missing date fixture')));
+ assert.ok(streams.includes(encoded(dateLabel(row.createdAt))));
+ assert.ok(!streams.includes(encoded(dateLabel(null))));
+});
