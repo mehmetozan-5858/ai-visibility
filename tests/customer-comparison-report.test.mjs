@@ -78,3 +78,11 @@ test('customer report includes only its complete zero-price OpenRouter observati
   assert.ok(!streams.includes(encoded('AI yaniti (alinti): Another customer')));
  }finally{await db.close()}
 });
+
+test('invalid evidence rows do not consume the display limit',()=>{
+ const invalid=Array.from({length:20},()=>({...row,results:[]}));
+ const rows=comparisonReportRows([...invalid,{...row,clientId:other},row],id);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].query,row.query);
+ assert.equal(comparisonReportRows(Array(21).fill(row),id).length,20);
+});
