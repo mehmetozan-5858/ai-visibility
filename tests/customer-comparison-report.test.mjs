@@ -41,7 +41,7 @@ test('historical verified flags cannot support a passage absent from the display
  assert.deepEqual(comparisonReportRows([{...row,results:[{...result,answer:''}]}],id),[]);
 });
 test('evidence-only pilot renders a valid PDF without requiring or inventing a scored scan',async()=>{
- const response=await buildReportResponse({clientId:id,clients:[{id,name:'ZERA TEST'}],allScans:[],comparisons:[row],pilot:true});
+ const response=await buildReportResponse({clientId:id,clients:[{id,name:'ZERA TEST'}],allScans:[],comparisons:[null,row,{...row,clientId:other}],pilot:true});
  assert.equal(response.headers.get('content-type'),'application/pdf');
  const pdf=await PDFDocument.load(await response.arrayBuffer());assert.ok(pdf.getPageCount()>=1);
 });
@@ -77,4 +77,52 @@ test('customer report includes only its complete zero-price OpenRouter observati
   assert.ok(streams.includes(encoded('Otomatik pilot olcumu - ucretsiz OpenRouter API sorgusu.')));
   assert.ok(!streams.includes(encoded('AI yaniti (alinti): Another customer')));
  }finally{await db.close()}
+});
+
+test('invalid evidence rows do not consume the display limit',()=>{
+ const invalid=Array.from({length:20},()=>({...row,results:[]}));
+ const rows=comparisonReportRows([...invalid,{...row,clientId:other},row],id);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].query,row.query);
+ assert.equal(comparisonReportRows(Array(21).fill(row),id).length,20);
+});
+
+test('PDF omits missing evidence dates and prints known dates',async()=>{
+ const response=await buildReportResponse({clientId:id,clients:[{id,name:'Synthetic customer'}],allScans:[],
+  comparisons:[{...row,query:'Missing date fixture',createdAt:null},{...row,query:'Known date fixture'}],pilot:true});
+ const pdf=await PDFDocument.load(await response.arrayBuffer());
+ const streams=pdf.context.enumerateIndirectObjects().map(([,object])=>object)
+  .filter(object=>object instanceof PDFRawStream && String(object.dict.get(pdf.context.obj('Subtype'))) !== '/Image')
+  .map(stream=>Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii')).join('\n');
+ const encoded=text=>Buffer.from(text).toString('hex').toUpperCase();
+ const dateLabel=value=>'Kayit: '+new Date(value).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'});
+ assert.ok(streams.includes(encoded('Sorgu: Missing date fixture')));
+ assert.ok(streams.includes(encoded(dateLabel(row.createdAt))));
+ assert.ok(!streams.includes(encoded(dateLabel(null))));
+});
+
+test('dated evidence from both sources takes priority at the report limit',async()=>{
+ const clientId='synthetic-report';
+ const legacy=(query,createdAt)=>({clientId,query,createdAt,results:[
+  {provider:'gemini',status:'answer-received-unverified',answer:'Synthetic response'}
+ ]});
+ const legacyRows=[legacy('Unknown date',null),...Array.from({length:19},(_,i)=>
+  legacy('Legacy '+i,'2026-12-01T00:00:00Z'))];
+ const freeRows=[{clientId,createdAt:'2026-12-02T00:00:00Z',result:{
+  measurementPolicy:'verified-zero-price-only',observations:[{
+   provider:'OpenRouter',mode:'openrouter-free-api-no-search',model:'synthetic:free',
+   responseId:'fixture',usage:{cost:{total_cost:0}},truncated:false,brandPrompted:false,
+   query:'New free evidence',text:'Synthetic response'
+  }]
+ }}];
+ const pool={async query(sql,params){
+  if(!params)return {rows:[{name:'ai_provider_comparisons',free_evidence:'answer_evidence_runs'}]};
+  assert.deepEqual(params,[clientId]);
+  assert.match(sql,/ORDER BY created_at DESC NULLS LAST LIMIT 20/);
+  return {rows:sql.includes('ai_provider_comparisons')?legacyRows:freeRows};
+ }};
+ const rows=await readCustomerComparisonReport(pool,clientId);
+ assert.equal(rows.length,20);
+ assert.equal(rows[0].query,'New free evidence');
+ assert.ok(rows.every(row=>row.createdAt));
 });
