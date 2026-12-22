@@ -100,3 +100,29 @@ test('PDF omits missing evidence dates and prints known dates',async()=>{
  assert.ok(streams.includes(encoded(dateLabel(row.createdAt))));
  assert.ok(!streams.includes(encoded(dateLabel(null))));
 });
+
+test('dated evidence from both sources takes priority at the report limit',async()=>{
+ const clientId='synthetic-report';
+ const legacy=(query,createdAt)=>({clientId,query,createdAt,results:[
+  {provider:'gemini',status:'answer-received-unverified',answer:'Synthetic response'}
+ ]});
+ const legacyRows=[legacy('Unknown date',null),...Array.from({length:19},(_,i)=>
+  legacy('Legacy '+i,'2026-12-01T00:00:00Z'))];
+ const freeRows=[{clientId,createdAt:'2026-12-02T00:00:00Z',result:{
+  measurementPolicy:'verified-zero-price-only',observations:[{
+   provider:'OpenRouter',mode:'openrouter-free-api-no-search',model:'synthetic:free',
+   responseId:'fixture',usage:{cost:{total_cost:0}},truncated:false,brandPrompted:false,
+   query:'New free evidence',text:'Synthetic response'
+  }]
+ }}];
+ const pool={async query(sql,params){
+  if(!params)return {rows:[{name:'ai_provider_comparisons',free_evidence:'answer_evidence_runs'}]};
+  assert.deepEqual(params,[clientId]);
+  assert.match(sql,/ORDER BY created_at DESC NULLS LAST LIMIT 20/);
+  return {rows:sql.includes('ai_provider_comparisons')?legacyRows:freeRows};
+ }};
+ const rows=await readCustomerComparisonReport(pool,clientId);
+ assert.equal(rows.length,20);
+ assert.equal(rows[0].query,'New free evidence');
+ assert.ok(rows.every(row=>row.createdAt));
+});
