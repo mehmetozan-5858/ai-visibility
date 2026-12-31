@@ -1,0 +1,52 @@
+name: Disposable Neon Report Acceptance
+on:
+  pull_request:
+    types: [synchronize]
+    paths:
+      - 'scripts/verify-claimable-neon-report.mjs'
+      - '.github/workflows/claimable-neon-report-acceptance.yml'
+permissions:
+  contents: read
+concurrency:
+  group: claimable-neon-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  native-neon:
+    if: >-
+      github.event.pull_request.number == 312 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'review/preserve-completed-scan-past-history-window' &&
+      github.event.pull_request.draft == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run once per changed acceptance harness
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BEFORE"
+          if git diff --name-only "$BEFORE" "$AFTER" | grep -E '^(scripts/verify-claimable-neon-report\.mjs|\.github/workflows/claimable-neon-report-acceptance\.yml)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.changed.outputs.run == 'true'
+        with:
+          node-version: '24'
+      - run: npm ci
+        if: steps.changed.outputs.run == 'true'
+      - run: npm run build
+        if: steps.changed.outputs.run == 'true'
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+      - run: node scripts/verify-claimable-neon-report.mjs
+        if: steps.changed.outputs.run == 'true'
