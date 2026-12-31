@@ -88,7 +88,23 @@ export default function CustomerPortal(){
   {tab==="scans"&&account.showZeraChannelReport&&<a className="primary" href="/musteri-panel/rapor/zera" style={{justifySelf:"start"}}>ZERA kanal raporunu aç</a>}
   {tab==="scans"&&(completed.length>0||account.reportEvidence?.comparisonCount>0)&&<a className="primary" href="/musteri-panel/rapor" style={{justifySelf:"start"}}>{lang==="en"?"Download PDF report":"PDF raporunu indir"}</a>}
   {tab==="scans"&&account.reportEvidence?.comparisonCount>0&&<article style={card}><h3 style={title}>{lang==="en"?"Recorded AI responses":"Kaydedilmiş AI yanıtları"}</h3><p>{lang==="en"?`${account.reportEvidence.comparisonCount} query records are available in your PDF. These are not visibility scores or ranking measurements.`:`${account.reportEvidence.comparisonCount} sorgu kaydı PDF raporunuzda mevcut. Bu kayıtlar görünürlük skoru veya sıralama ölçümü değildir.`}</p></article>}
-  {tab==="scans"&&account.reportEvidence?.latestGemini&&<article style={card}>
+  {tab==="scans"&&account.reportEvidence?.latest&&<article style={card}>
+    <h3 style={title}>{lang==="en"?"Latest recorded response":"Son kayıtlı yanıt"}</h3>
+    <p><b>{account.reportEvidence.latest.query}</b></p>
+    {account.reportEvidence.latest.createdAt&&Number.isFinite(Date.parse(account.reportEvidence.latest.createdAt))
+      ?<time dateTime={account.reportEvidence.latest.createdAt}>{new Date(account.reportEvidence.latest.createdAt).toLocaleString(locale,{timeZone:"Europe/Istanbul"})} (İstanbul)</time>
+      :<p>{lang==="en"?"Record date unavailable":"Kayıt tarihi bilinmiyor"}</p>}
+    {account.reportEvidence.latest.results.map((result,index)=><div key={index}>
+      <p><b>{result.provider==="openrouter"?"OpenRouter":result.provider}</b> · {lang==="en"?"AI query":"AI sorgusu"} · {result.verified?(lang==="en"?"Source supports the quoted passage":"Kaynak yalnızca alıntılanan bölümü destekliyor"):(lang==="en"?"Unverified":"Doğrulanmadı")}</p>
+      <p style={{whiteSpace:"pre-wrap"}}>{result.answer}</p>
+      {result.verified&&result.sourceUrl&&result.observation&&<>
+        <p>{lang==="en"?"Supported passage":"Desteklenen bölüm"}: {result.observation}</p>
+        <a href={result.sourceUrl} target="_blank" rel="noopener noreferrer">{lang==="en"?"Open source":"Kaynağı aç"}</a>
+      </>}
+      <p>{result.verified?(lang==="en"?"Next: check the passage against the current source.":"Sonraki adım: Alıntıyı kaynağın güncel metniyle karşılaştır."):(lang==="en"?"Next: verify the claim using an official source.":"Sonraki adım: İddiayı resmî bir kaynakla doğrula.")}</p>
+    </div>)}
+  </article>}
+  {tab==="scans"&&account.reportEvidence?.latestGemini&&!account.reportEvidence.latest?.results.some(r=>r.provider==="gemini")&&<article style={card}>
     <h3 style={title}>{lang==="en"?"Latest Gemini response":"Son Gemini yanıtı"}</h3>
     <p><b>{account.reportEvidence.latestGemini.query}</b></p>
     <time dateTime={account.reportEvidence.latestGemini.createdAt}>{new Date(account.reportEvidence.latestGemini.createdAt).toLocaleString(locale)}</time>

@@ -26,7 +26,7 @@ async function isolated(){
  CREATE TABLE payments(id UUID PRIMARY KEY,client_id UUID NOT NULL REFERENCES clients(id),status TEXT NOT NULL,method TEXT NOT NULL DEFAULT 'bank-transfer');
  CREATE TABLE verified_customer_settlements(payment_id UUID PRIMARY KEY REFERENCES payments(id),client_id UUID NOT NULL REFERENCES clients(id),paddle_event_id TEXT UNIQUE NOT NULL,transaction_id TEXT UNIQUE NOT NULL);
  CREATE TABLE client_credentials(client_id UUID PRIMARY KEY REFERENCES clients(id),email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL);
- CREATE TABLE ai_provider_comparisons(client_id UUID REFERENCES clients(id),query TEXT NOT NULL,results JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+ CREATE TABLE ai_provider_comparisons(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),client_id UUID REFERENCES clients(id),query TEXT NOT NULL,results JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
  CREATE TABLE client_pilot_access(client_id UUID PRIMARY KEY REFERENCES clients(id),email TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,revoked_at TIMESTAMPTZ);
  `);
  await db.query("INSERT INTO clients(id,name,domain,status) VALUES ($1,'Fixture Customer A','a.example','active'),($2,'Fixture Customer B','b.example','active')",[mine,other]);
