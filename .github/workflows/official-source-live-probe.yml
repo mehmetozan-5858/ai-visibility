@@ -1,0 +1,46 @@
+name: Official Source Live Anonymous Boundary
+on:
+  push:
+    branches: [review/official-source-live-probe-jan1]
+permissions:
+  contents: read
+jobs:
+  public-http:
+    if: github.repository == 'mehmetozan-5858/ai-visibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check public and anonymous-only boundaries; no account or persistence
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const host='https://www.aivisibilityworks.com';
+          const results=[];
+          const req=async(path,status,options={})=>{
+            const response=await fetch(path.startsWith('https://')?path:host+path,{redirect:'manual',signal:AbortSignal.timeout(12000),...options});
+            const row={path,status:response.status,cache:response.headers.get('cache-control'),location:response.headers.get('location')};
+            if(response.body)await response.body.cancel();
+            results.push(row);console.log(JSON.stringify(row));
+            assert.equal(response.status,status,'unexpected status at '+path);
+            if(status===401)assert.match(row.cache||'',/no-store/i,'missing no-store at '+path);
+            return row;
+          };
+          const apex=await req('https://aivisibilityworks.com/',308);
+          assert.equal(new URL(apex.location).hostname,'www.aivisibilityworks.com');
+          await req('/',200);
+          await req('/musteri-giris',200);
+          await req('/api/client-portal/report',401);
+          await req('/api/client-portal/report?download=1',401);
+          await req('/api/reports/pdf',401);
+          // Deliberately invalid empty JSON, no cookie or authorization. Even
+          // if the boundary regresses, no candidate can be persisted.
+          await req('/api/prospects/official-source-import',401,{method:'POST',headers:{'Content-Type':'application/json','Origin':host},body:'{}'});
+          console.log(JSON.stringify({passed:results.length,providerCalls:0,customerSessions:0,submittedCandidateCount:0,databaseWritesRequested:0}));
+          NODE
