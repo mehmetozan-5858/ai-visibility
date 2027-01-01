@@ -1,0 +1,34 @@
+name: Official Source Transport Probe
+on:
+  push:
+    branches: [review/official-source-transport-probe-jan1]
+permissions:
+  contents: read
+jobs:
+  one-public-page:
+    if: github.repository == 'mehmetozan-5858/ai-visibility'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify a public business page without providers or persistence
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {officialProspectBatch,verifyOfficialProspect} from './lib/official-prospect-import.mjs';
+          const input={candidates:[{name:'Mott MacDonald',domain:'mottmac.com',country:'United Kingdom',city:'London',sector:'Engineering consulting',sourceUrl:'https://www.mottmac.com/en-gb/about-us/',excerpt:'engineering, management and development consultancy'}]};
+          try {
+            const checked=await verifyOfficialProspect(officialProspectBatch(input)[0]);
+            if(checked.sourceReview.facts.length!==1||checked.sourceReview.method!=='manual-source-review-v1')throw Error('unexpected-proof');
+            console.log(JSON.stringify({verified:true,sourceUrl:checked.sourceReview.facts[0].sourceUrl,checkedAt:checked.sourceReview.checkedAt,nameAndExcerpt:true,databaseWrites:0,providerCalls:0,outreach:0,measurementStarted:false}));
+          } catch (e) {
+            const reason=(e.message==='name-or-excerpt-not-on-official-page'||e.message==='official-html-unavailable'||e.message==='inspectable-html-required'||e.message==='contact-page-timeout')?e.message:'official-page-transport-unavailable';
+            console.log(JSON.stringify({verified:false,reason,databaseWrites:0,providerCalls:0,outreach:0,measurementStarted:false}));
+            process.exitCode=1;
+          }
+          NODE
