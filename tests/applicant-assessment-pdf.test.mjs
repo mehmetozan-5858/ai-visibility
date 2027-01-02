@@ -34,3 +34,41 @@ test('JSON preview never renders a PDF, and unsupported formats cannot select ot
  const {GET,state}=fixture();assert.equal((await GET(req('html'))).status,400);assert.equal(state.reads,0);
  const r=await GET(req());assert.equal(r.status,200);assert.equal(state.renders,0);assert.equal((await r.json()).paidAccess,false);
 });
+
+test('customer portal uses the same authorized evidence for JSON and PDF',async()=>{
+ const previousClient=process.env.CUSTOMER_ASSESSMENT_PILOT_CLIENT_ID;
+ const previousLead=process.env.CUSTOMER_ASSESSMENT_PILOT_LEAD_ID;
+ process.env.CUSTOMER_ASSESSMENT_PILOT_CLIENT_ID='fixture-client';
+ process.env.CUSTOMER_ASSESSMENT_PILOT_LEAD_ID='fixture-lead';
+ try{
+  let clientId='fixture-client',linked=true,rendered,reads=0;
+  const deps={
+   cookies:async()=>new Map(),verifyClientToken:async()=>({clientId}),
+   verifyApplicantAssessmentGrant:()=>null,linkedApplicantAssessmentEnabled:()=>true,
+   checkRateLimit:()=>null,getDatabaseUrl:()=> 'fixture-db',
+   databasePool:()=>({query:async(_sql,args)=>{assert.deepEqual(args,['fixture-prospect']);reads++;return {rows:[]}}}),
+   readLinkedPilotAssessment:async(_pool,args)=>{
+    assert.deepEqual(args,{clientId:'fixture-client',leadId:'fixture-lead'});
+    return linked?{id:'fixture-prospect',name:'Işık',country:'Türkiye',city:null,sector:null,email:'private@example.test'}:null;
+   },
+   freeAssessmentEvidence:()=>({status:'ready',score:75,samples:8,providers:2,queries:4}),
+   buildApplicantAssessmentPdf:async input=>{rendered=input;return new Uint8Array([37,80,68,70,45])}
+  };
+  const GET=new Function(...Object.keys(deps),source+';return GET;')(...Object.values(deps));
+  const request=pdf=>GET(new Request('https://example.test/?source=customer-portal'+(pdf?'&format=pdf':'')));
+  const json=await (await request(false)).json();
+  const pdf=await request(true);
+  assert.equal(pdf.status,200);
+  assert.equal(pdf.headers.get('vary'),'Cookie');
+  assert.match(pdf.headers.get('cache-control'),/no-store/);
+  assert.deepEqual(rendered,{business:json.business,assessment:json.assessment,language:json.language});
+  assert.equal(rendered.business.email,undefined);
+  clientId='other';assert.equal((await request(true)).status,403);
+  clientId='fixture-client';linked=false;assert.equal((await request(true)).status,403);
+  assert.equal(reads,2);
+ }finally{
+  for(const [key,value] of [['CUSTOMER_ASSESSMENT_PILOT_CLIENT_ID',previousClient],['CUSTOMER_ASSESSMENT_PILOT_LEAD_ID',previousLead]]){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});
